@@ -217,7 +217,7 @@ public class ConfluenceDataStore extends AtlassianDataStore {
             callback.store(localParams, dataMap);
             crawlerStatsHelper.record(statsKey, StatsAction.FINISHED);
         } catch (final CrawlingAccessException e) {
-            logger.warn("Crawling Access Exception at : {}", dataMap, e);
+            logger.warn("Crawling Access Exception at : {}", url, e);
 
             Throwable target = e;
             if (target instanceof MultipleCrawlingAccessException) {
@@ -242,7 +242,7 @@ public class ConfluenceDataStore extends AtlassianDataStore {
                 throw new DataStoreCrawlingException(url, "Failed to process " + url, target, true);
             }
         } catch (final Throwable t) {
-            logger.warn("Failed to process : {}", dataMap, t);
+            logger.warn("Failed to process : {}", url, t);
             final FailureUrlService failureUrlService = ComponentUtil.getComponent(FailureUrlService.class);
             failureUrlService.store(dataConfig, t.getClass().getCanonicalName(), url, t);
             crawlerStatsHelper.record(statsKey, StatsAction.EXCEPTION);
