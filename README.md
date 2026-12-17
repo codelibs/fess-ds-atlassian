@@ -6,13 +6,18 @@ JIRA/Confluence Data Store for Fess
 
 JIRA/Confluence Data Store is an extension for Fess Data Store Crawling.
 
-## Download
-
-See [Maven Repository](https://repo1.maven.org/maven2/org/codelibs/fess/fess-ds-atlassian/).
-
 ## Installation
 
-See [Plugin](https://fess.codelibs.org/13.3/admin/plugin-guide.html) of Administration guide.
+Install it from the Fess admin UI, under System > Plugin, or place the jar
+manually:
+
+1. Download `fess-ds-atlassian-X.X.X.jar` from the
+   [CodeLibs repository](https://maven.codelibs.org/release/org/codelibs/fess/fess-ds-atlassian/)
+   (15.7.0 and earlier are on
+   [Maven Central](https://repo1.maven.org/maven2/org/codelibs/fess/fess-ds-atlassian/)).
+2. Copy it to `$FESS_HOME/app/WEB-INF/plugin` (`/usr/share/fess/app/WEB-INF/plugin`
+   for a package install).
+3. Restart Fess.
 
 ## Getting Started
 
