@@ -1,0 +1,4 @@
+url=content.view_url
+title=content.title
+content=content.body + content.comments
+last_modified=content.last_modified

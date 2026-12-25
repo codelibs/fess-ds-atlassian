@@ -1,0 +1,4 @@
+url=issue.view_url
+title=issue.summary
+content=issue.description + issue.comments
+last_modified=issue.last_modified
