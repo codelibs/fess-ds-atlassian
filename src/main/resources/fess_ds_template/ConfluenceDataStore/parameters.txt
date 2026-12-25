@@ -1,0 +1,4 @@
+home=
+auth_type=basic
+basic.username=
+basic.password=
