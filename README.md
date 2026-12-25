@@ -25,7 +25,7 @@ manually:
 
 ```
 home=...
-is_cloud=true
+deployment=cloud
 auth_type=...
 oauth2.client_id=...
 oauth2.client_secret=...
@@ -36,8 +36,8 @@ oauth2.refresh_token=...
 | Key | Value |
 | --- | --- |
 | home | URL of the Atlassian application(JIRA/Confluence) |
-| is\_cloud | Whether the Atlassian instance is cloud-based (`true` or `false`)|
-| auth_type | `oauth`(OAuth 1.0a authentication), `oauth2`(OAuth 2.0 authentication), or `basic`(Basic authentication) |
+| deployment | `cloud` or `datacenter` (Optional; detected from `home`, a `.atlassian.net` host being `cloud`) |
+| auth_type | `oauth`(OAuth 1.0a authentication), `oauth2`(OAuth 2.0 authentication), `basic`(Basic authentication), or `pat`(personal access token, Data Center) |
 | oauth.consumer\_key | Consumer key for OAuth 1.0a (Usually `OauthKey`) |
 | oauth.private\_key | Private key for OAuth 1.0a |
 | oauth.secret | Verification code for OAuth 1.0a |
@@ -49,9 +49,10 @@ oauth2.refresh_token=...
 | oauth2.token\_url | Token URL for OAuth 2.0 (Optional, has default) |
 | basic.username | Username of Atlassian account for Basic authentication |
 | basic.password | Password of Atlassian account for Basic authentication |
-| issue.jql | [JQL](https://confluence.atlassian.com/jirasoftwarecloud/advanced-searching-764478330.html) for advanced search (JIRA only) (Optional) |
+| pat.token | Personal access token for `pat` authentication |
+| jira.jql | [JQL](https://confluence.atlassian.com/jirasoftwarecloud/advanced-searching-764478330.html) for advanced search (JIRA only) (Optional) |
 
-`oauth`, `oauth2`, or `basic` parameters are required.
+`oauth`, `oauth2`, `basic`, or `pat` parameters are required.
 
 ### Scripts
 
