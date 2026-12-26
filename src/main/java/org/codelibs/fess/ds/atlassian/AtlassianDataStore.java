@@ -68,6 +68,16 @@ public abstract class AtlassianDataStore extends AbstractDataStore {
     /** Name of the text extractor to use for content processing. */
     protected String extractorName = "tikaExtractor";
 
+    /** Thrown from the paging callback, which has no other way to end the listing of a stopped crawl. */
+    protected static class CrawlStoppedException extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        /** Default constructor. */
+        protected CrawlStoppedException() {
+        }
+    }
+
     /**
      * Sets the name of the text extractor.
      *

@@ -105,13 +105,22 @@ public class JiraDataStore extends AtlassianDataStore {
         final AtomicReference<DataStoreCrawlingException> abortException = new AtomicReference<>();
 
         try (final JiraClient client = createClient(dataConfig, paramMap)) {
-            client.getIssues(issue -> executorService.execute(() -> {
-                try {
-                    processIssue(dataConfig, callback, configMap, paramMap, scriptMap, defaultDataMap, client, issue);
-                } catch (final DataStoreCrawlingException e) {
-                    abortException.compareAndSet(null, e);
-                }
-            }));
+            try {
+                client.getIssues(issue -> {
+                    if (!alive) {
+                        throw new CrawlStoppedException();
+                    }
+                    executorService.execute(() -> {
+                        try {
+                            processIssue(dataConfig, callback, configMap, paramMap, scriptMap, defaultDataMap, client, issue);
+                        } catch (final DataStoreCrawlingException e) {
+                            abortException.compareAndSet(null, e);
+                        }
+                    });
+                });
+            } catch (final CrawlStoppedException e) {
+                logger.info("The crawl was stopped.");
+            }
 
             if (logger.isDebugEnabled()) {
                 logger.debug("Shutting down thread executor.");

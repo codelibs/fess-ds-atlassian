@@ -97,13 +97,22 @@ public class ConfluenceDataStore extends AtlassianDataStore {
         // the crawl actually stops instead of merely logging an uncaught exception in the pool.
         final AtomicReference<DataStoreCrawlingException> abortException = new AtomicReference<>();
         try (final ConfluenceClient client = createClient(dataConfig, paramMap)) {
-            client.getContents(content -> executorService.execute(() -> {
-                try {
-                    processContent(dataConfig, callback, configMap, paramMap, scriptMap, defaultDataMap, client, content);
-                } catch (final DataStoreCrawlingException e) {
-                    abortException.compareAndSet(null, e);
-                }
-            }));
+            try {
+                client.getContents(content -> {
+                    if (!alive) {
+                        throw new CrawlStoppedException();
+                    }
+                    executorService.execute(() -> {
+                        try {
+                            processContent(dataConfig, callback, configMap, paramMap, scriptMap, defaultDataMap, client, content);
+                        } catch (final DataStoreCrawlingException e) {
+                            abortException.compareAndSet(null, e);
+                        }
+                    });
+                });
+            } catch (final CrawlStoppedException e) {
+                logger.info("The crawl was stopped.");
+            }
 
             if (logger.isDebugEnabled()) {
                 logger.debug("Shutting down thread executor.");
