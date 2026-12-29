@@ -24,6 +24,9 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class Space {
 
+    /** The space ID. */
+    protected String id;
+
     /** The space key. */
     protected String key;
 
@@ -37,6 +40,15 @@ public class Space {
      * Default constructor.
      */
     public Space() {
+    }
+
+    /**
+     * Gets the space ID.
+     *
+     * @return the space ID
+     */
+    public String getId() {
+        return id;
     }
 
     /**

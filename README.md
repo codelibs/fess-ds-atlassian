@@ -90,6 +90,7 @@ last_modified=content.last_modified
 | content.body | Body of the content page. |
 | content.comments | Comments of the content page. |
 | content.last\_modified | Last modified date of the content. |
+| content.roles | Roles of those who may read the content (Cloud). See [Confluence permissions](#confluence-permissions-experimental). |
 
 ### Jira permissions (Experimental)
 
@@ -161,6 +162,56 @@ does a listing of issues, group members or security level members which ends bef
 Comments which are restricted to a group or role, and internal comments of service projects, are not
 included in `issue.comments`. On Data Center, a comment of a service project is included only when it
 is marked as public.
+
+The stale document sweep also removes expired documents (`keep_expires_docs=false`) unless the
+parameter is set. Permissions are those at the time of the crawl, so crawl regularly to apply changes.
+
+### Confluence permissions (Experimental)
+
+On Confluence Cloud, `ConfluenceDataStore` can give each document the view permissions of its page or
+blog post. It does so when a script refers to `content.roles`; there is no parameter to switch it on.
+Confluence Data Center is not supported: a crawl whose script uses `content.roles` fails.
+
+```
+user_name=email
+default_permissions={role}admin
+```
+
+```
+role=content.roles
+```
+
+`user_name` (required, `email` or `account_id`), `default_permissions` and `max_permissions` are the
+same as for [Jira](#jira-permissions-experimental), and so are the handling of group names, of hidden
+email addresses and of the **Permissions** field of the data config. **Remove `{role}guest` from that
+field**, or every content is searchable by everyone.
+
+A content may be read by those who may view its space and who are named by every view restriction which
+applies to it: its own and, for a page, those of every page, folder, whiteboard and database above it.
+A blog post inherits none. With one layer, the document gets its users and groups. With several, it gets
+the groups which are named by all of them, and the users who are in all of them once the groups are
+expanded to their members. `default_permissions` and the Permissions field are added.
+
+Only users and groups with the space permission to view are read. Access given to anything else, such as
+a space role or a class of users (all licensed users, anonymous users), grants nothing, so
+`public_permissions` is not used.
+
+When a layer cannot be read, for example below an embed (Smart Link), the document gets only
+`default_permissions`. The same applies to a restricted content with more than `max_permissions` users
+and groups. A content with no roles is not indexed, and is removed if an earlier crawl indexed it. The
+crawl fails when a list of contents, restrictions, ancestors, space permissions or group members is cut
+short, and when reading a permission fails in a way which may not happen again (a network error, 401,
+408, 429 or 5xx after the retries), so that no document is removed for it.
+
+With `content.roles`, `content.body` and `content.comments` are made from the storage format instead of
+the rendered page, so the text which macros such as *Include Page* and *Excerpt Include* take from other
+content is not indexed. Comments cannot be restricted on their own, so all of them are included.
+
+The crawl user needs to be able to view the spaces and the content to be indexed. With OAuth 2.0, the
+following scopes are needed in addition to those of the content search: `read:space:confluence`,
+`read:page:confluence`, `read:content.metadata:confluence`, `read:folder:confluence`,
+`read:whiteboard:confluence`, `read:database:confluence`, `read:confluence-groups` and
+`read:confluence-user`. When the permissions cannot be read, the crawl fails before anything is stored.
 
 The stale document sweep also removes expired documents (`keep_expires_docs=false`) unless the
 parameter is set. Permissions are those at the time of the crawl, so crawl regularly to apply changes.

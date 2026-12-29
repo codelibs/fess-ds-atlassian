@@ -17,11 +17,13 @@ package org.codelibs.fess.ds.atlassian.api.confluence;
 
 import java.io.Closeable;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 import org.codelibs.fess.ds.atlassian.api.AtlassianClient;
 import org.codelibs.fess.ds.atlassian.api.AtlassianProduct;
 import org.codelibs.fess.ds.atlassian.api.Deployment;
+import org.codelibs.fess.ds.atlassian.api.JsonRequest;
 import org.codelibs.fess.ds.atlassian.api.confluence.content.GetContentsRequest;
 import org.codelibs.fess.ds.atlassian.api.confluence.content.GetContentsResponse;
 import org.codelibs.fess.ds.atlassian.api.confluence.content.child.GetAttachmentsOfContentRequest;
@@ -30,10 +32,13 @@ import org.codelibs.fess.ds.atlassian.api.confluence.content.child.GetCommentsOf
 import org.codelibs.fess.ds.atlassian.api.confluence.domain.Comment;
 import org.codelibs.fess.ds.atlassian.api.confluence.domain.Content;
 import org.codelibs.fess.ds.atlassian.api.confluence.space.GetSpacesRequest;
+import org.codelibs.fess.ds.atlassian.api.paging.ListingCutShortException;
 import org.codelibs.fess.ds.atlassian.api.paging.PageCursor;
 import org.codelibs.fess.ds.atlassian.api.paging.Paginator;
 import org.codelibs.fess.entity.DataStoreParams;
 import org.codelibs.fess.opensearch.config.exentity.DataConfig;
+
+import com.fasterxml.jackson.databind.JsonNode;
 
 /**
  * Confluence API client for accessing Confluence content, spaces, and comments.
@@ -65,6 +70,8 @@ public class ConfluenceClient extends AtlassianClient implements Closeable {
     /** The maximum number of content items to retrieve per request. */
     protected final Integer contentLimit;
 
+    private boolean completeListings;
+
     /**
      * Constructs a new Confluence client with the specified parameters.
      *
@@ -76,6 +83,11 @@ public class ConfluenceClient extends AtlassianClient implements Closeable {
         confluenceHome = getHome();
         confluenceApiUrl = getApiUrl();
         contentLimit = getContentLimit(paramMap);
+    }
+
+    /** Makes a listing of contents which ends before all of it was read fail, instead of being logged. */
+    public void requireCompleteListings() {
+        completeListings = true;
     }
 
     @Override
@@ -150,6 +162,17 @@ public class ConfluenceClient extends AtlassianClient implements Closeable {
         return createRequest(new GetAttachmentsOfContentRequest(contentId));
     }
 
+    /**
+     * Gets a JSON resource of the Confluence REST API.
+     *
+     * @param path the path after the API URL, starting with a slash
+     * @param queryParams the query parameters
+     * @return the response body
+     */
+    public JsonNode getJson(final String path, final Map<String, String> queryParams) {
+        return createRequest(new JsonRequest(path, queryParams)).execute();
+    }
+
     @Override
     protected String getAppHome() {
         return confluenceHome;
@@ -166,10 +189,20 @@ public class ConfluenceClient extends AtlassianClient implements Closeable {
      * @param consumer the consumer to process each content item
      */
     public void getContents(final Consumer<Content> consumer) {
+        getContents("view", consumer);
+    }
+
+    /**
+     * Retrieves all content pages with their bodies in a representation.
+     *
+     * @param representation the body representation, view or storage
+     * @param consumer the consumer to process each content item
+     */
+    public void getContents(final String representation, final Consumer<Content> consumer) {
         final boolean cloud = getEndpointStrategy().getDeployment() == Deployment.CLOUD;
         Paginator.forEach("Confluence contents", cursor -> {
             final GetContentsRequest request =
-                    contents().limit(contentLimit).expand("content.space", "content.version", "content.body.view");
+                    contents().limit(contentLimit).expand("content.space", "content.version", "content.body." + representation);
             if (cloud) {
                 if (cursor.token() != null) {
                     request.cursor(cursor.token());
@@ -182,6 +215,9 @@ public class ConfluenceClient extends AtlassianClient implements Closeable {
             final List<Content> contents = response.getContents() == null ? List.of() : response.getContents();
 
             if (cloud) {
+                if (completeListings && response.isCutShort()) {
+                    throw new ListingCutShortException("The listing of Confluence contents was cut short.");
+                }
                 final String next = response.getNextCursor();
                 return new Paginator.Page<>(contents, next == null ? PageCursor.done() : PageCursor.token(next));
             }
@@ -193,7 +229,7 @@ public class ConfluenceClient extends AtlassianClient implements Closeable {
 
             final boolean last = contents.size() < contentLimit.intValue();
             return new Paginator.Page<>(contents, last ? PageCursor.done() : PageCursor.offset(offset + contents.size()));
-        }, consumer);
+        }, consumer, completeListings);
     }
 
     /**
@@ -203,10 +239,21 @@ public class ConfluenceClient extends AtlassianClient implements Closeable {
      * @param consumer the consumer to process each comment
      */
     public void getContentComments(final String id, final Consumer<Comment> consumer) {
+        getContentComments(id, "view", consumer);
+    }
+
+    /**
+     * Retrieves all comments of a content with their bodies in a representation.
+     *
+     * @param id the content ID
+     * @param representation the body representation, view or storage
+     * @param consumer the consumer to process each comment
+     */
+    public void getContentComments(final String id, final String representation, final Consumer<Comment> consumer) {
         final boolean cloud = getEndpointStrategy().getDeployment() == Deployment.CLOUD;
         final String description = "Confluence comments of " + id;
         Paginator.forEach(description, cursor -> {
-            final GetCommentsOfContentRequest request = commentsOfContent(id).limit(contentLimit).expand("content.body.view");
+            final GetCommentsOfContentRequest request = commentsOfContent(id).limit(contentLimit).expand("content.body." + representation);
             if (cloud) {
                 if (cursor.token() != null) {
                     request.cursor(cursor.token());

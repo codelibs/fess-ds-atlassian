@@ -15,6 +15,19 @@
  */
 package org.codelibs.fess.ds.atlassian;
 
+import org.codelibs.fesen.opensearch.index.query.QueryBuilders;
+import org.codelibs.fesen.opensearch.index.query.QueryBuilder;
+import org.codelibs.fess.opensearch.config.exentity.DataConfig;
+import org.codelibs.fess.mylasta.direction.FessConfig;
+import org.codelibs.fess.helper.PermissionHelper;
+import org.codelibs.fess.exception.DataStoreException;
+import org.codelibs.fess.ds.callback.IndexUpdateCallback;
+import org.codelibs.fess.ds.atlassian.permission.UserName;
+import java.util.Set;
+import java.util.List;
+import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
+import java.util.Arrays;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -64,6 +77,24 @@ public abstract class AtlassianDataStore extends AbstractDataStore {
     protected static final String URL_FILTER = "url_filter";
     /** Parameter key for number of threads configuration. */
     protected static final String NUMBER_OF_THREADS = "number_of_threads";
+
+    /** Parameter key for what a user of Fess is called. */
+    protected static final String USER_NAME = "user_name";
+
+    /** Parameter key for the permissions added to every document. */
+    protected static final String DEFAULT_PERMISSIONS = "default_permissions";
+
+    /** Parameter key for the permissions added to the documents which anyone may read. */
+    protected static final String PUBLIC_PERMISSIONS = "public_permissions";
+
+    /** Parameter key for the maximum number of users and groups of a document narrowed by more than one permission. */
+    protected static final String MAX_PERMISSIONS = "max_permissions";
+
+    private static final String KEEP_EXPIRES_DOCS = "keep_expires_docs";
+
+    /** What every data store takes from its parameters to give documents roles. */
+    record RoleSettings(UserName userName, List<String> defaultRoles, List<String> configRoles) {
+    }
 
     /** Name of the text extractor to use for content processing. */
     protected String extractorName = "tikaExtractor";
@@ -217,5 +248,139 @@ public abstract class AtlassianDataStore extends AbstractDataStore {
             }
             return StringUtil.EMPTY;
         }
+    }
+
+    @Override
+    public void store(final DataConfig config, final IndexUpdateCallback callback, final DataStoreParams initParamMap) {
+        // Documents which are no longer stored, such as those which dropped out of the listing or may not be read any more,
+        // would keep their old roles until they expire, so the sweep removes expired documents as well.
+        if (usesRoles(config.getHandlerScriptMap()) && !config.getHandlerParameterMap().containsKey(KEEP_EXPIRES_DOCS)) {
+            initParamMap.put(KEEP_EXPIRES_DOCS, Constants.FALSE);
+        }
+        super.store(config, callback, initParamMap);
+    }
+
+    /**
+     * Returns the script value which holds the roles. The permissions are read only when a script refers to it.
+     *
+     * @return the script value
+     */
+    protected abstract String getRolesValue();
+
+    /**
+     * Returns whether a script refers to the roles.
+     *
+     * @param scriptMap the scripts
+     * @return true when the permissions are to be read
+     */
+    protected boolean usesRoles(final Map<String, String> scriptMap) {
+        return scriptMap.values().stream().anyMatch(value -> value != null && value.contains(getRolesValue()));
+    }
+
+    RoleSettings createRoleSettings(final DataStoreParams paramMap, final Map<String, Object> defaultDataMap, final boolean cloud,
+            final String documents) {
+        final List<UserName> accepted = List.of(UserName.EMAIL, cloud ? UserName.ACCOUNT_ID : UserName.USERNAME);
+        final String names = cloud ? "email or account_id" : "username or email";
+        final String value = paramMap.getAsString(USER_NAME, StringUtil.EMPTY).trim();
+        if (value.isEmpty()) {
+            throw new DataStoreException(
+                    USER_NAME + " is required when a script uses " + getRolesValue() + ": " + names + ", whichever names your Fess users.");
+        }
+        final UserName userName = accepted.stream()
+                .filter(name -> name.name().equalsIgnoreCase(value))
+                .findFirst()
+                .orElseThrow(() -> new DataStoreException(USER_NAME + " must be " + names + ": " + value));
+        final List<String> defaultRoles = toRoles(paramMap, DEFAULT_PERMISSIONS);
+        final List<String> configRoles = getConfigRoles(defaultDataMap);
+        final Set<String> guestRoles = new LinkedHashSet<>(defaultRoles);
+        guestRoles.addAll(configRoles);
+        guestRoles.retainAll(ComponentUtil.getFessConfig().getSearchGuestRoleList());
+        if (!guestRoles.isEmpty()) {
+            logger.warn(
+                    "{} holds the guest role(s) {}, so anonymous searches find the {}. Remove {role}guest from the "
+                            + "Permissions of the crawl config (and from {}) to restrict the {} to those who may read them.",
+                    getRolesValue(), guestRoles, documents, DEFAULT_PERMISSIONS, documents);
+        }
+        return new RoleSettings(userName, defaultRoles, configRoles);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> getConfigRoles(final Map<String, Object> defaultDataMap) {
+        return defaultDataMap.get(ComponentUtil.getFessConfig().getIndexFieldRole()) instanceof final List<?> roles ? (List<String>) roles
+                : List.of();
+    }
+
+    /**
+     * Returns the roles of the permissions of a parameter.
+     *
+     * @param paramMap the parameter map
+     * @param name the parameter name
+     * @return the encoded permissions
+     */
+    protected static List<String> toRoles(final DataStoreParams paramMap, final String name) {
+        final PermissionHelper permissionHelper = ComponentUtil.getPermissionHelper();
+        return Arrays.stream(paramMap.getAsString(name, StringUtil.EMPTY).split(","))
+                .map(String::trim)
+                .filter(StringUtil::isNotBlank)
+                .map(permission -> {
+                    final String role = permissionHelper.encode(permission);
+                    if (StringUtil.isBlank(role)) {
+                        throw new DataStoreException(name + " has an entry which is not a permission: " + permission);
+                    }
+                    return role;
+                })
+                .toList();
+    }
+
+    /**
+     * Returns the URL the script gives a document, which is its view URL unless the script changes it.
+     *
+     * @param name the script variable of the item
+     * @param viewUrlKey the key of the view URL in it
+     * @param scriptMap the scripts
+     * @param paramMap the parameter map
+     * @param viewUrl the view URL
+     * @return the URL of the document
+     */
+    protected String getDocumentUrl(final String name, final String viewUrlKey, final Map<String, String> scriptMap,
+            final DataStoreParams paramMap, final String viewUrl) {
+        final String template = scriptMap.get(ComponentUtil.getFessConfig().getIndexFieldUrl());
+        if (template != null) {
+            final Map<String, Object> itemMap = new HashMap<>();
+            itemMap.put(viewUrlKey, viewUrl);
+            final Map<String, Object> resultMap = new LinkedHashMap<>();
+            resultMap.put(name, itemMap);
+            if (convertValue(getScriptType(paramMap), template, resultMap) instanceof final String url && StringUtil.isNotBlank(url)) {
+                return url;
+            }
+        }
+        return viewUrl;
+    }
+
+    /**
+     * Drops the document this data configuration indexed for an item which is no longer indexed.
+     *
+     * @param dataConfig the data configuration
+     * @param url the URL of the document
+     */
+    protected void deleteDocument(final DataConfig dataConfig, final String url) {
+        final FessConfig fessConfig = ComponentUtil.getFessConfig();
+        try {
+            deleteDocumentByQuery(QueryBuilders.boolQuery()
+                    .filter(QueryBuilders.termQuery(fessConfig.getIndexFieldConfigId(), dataConfig.getConfigId()))
+                    .filter(QueryBuilders.termQuery(fessConfig.getIndexFieldUrl(), url)));
+        } catch (final Exception e) {
+            logger.warn("Failed to delete the document of {}.", url, e);
+        }
+    }
+
+    /**
+     * Deletes every indexed document matching the query. Separated so that tests can capture it.
+     *
+     * @param queryBuilder the query
+     * @return the number of deleted documents
+     */
+    protected long deleteDocumentByQuery(final QueryBuilder queryBuilder) {
+        return ComponentUtil.getIndexingHelper().deleteDocumentByQuery(ComponentUtil.getSearchEngineClient(), queryBuilder);
     }
 }
