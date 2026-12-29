@@ -111,6 +111,7 @@ role=issue.roles
 | user_name | What a Fess user is called. Required. Cloud: `email` or `account_id`. Data Center: `username` or `email`. |
 | default_permissions | Permissions added to every document, such as `{role}admin`. |
 | public_permissions | Permissions added to the documents which anyone, including anonymous users, may browse. |
+| max_permissions | The most users and groups an issue with a security level may have (Cloud). Default `1000`. |
 
 `issue.roles` holds those who have **Browse Projects** in the permission scheme of the project:
 
@@ -137,9 +138,16 @@ Requirements:
   issues. With OAuth 2.0, the scopes `read:jira-work`, `read:jira-user` and `manage:jira-configuration`
   are needed. When the permissions cannot be read, the crawl fails before anything is stored.
 
+On Cloud, an issue with a security level may be read by those who both may browse the project and are
+in the level. The document gets the groups which are named by both, and the users who are in both once
+the groups are expanded to their members; `public_permissions` is added only when anyone may do both.
+`default_permissions` and the Permissions field are added as for any issue. An issue with more than
+`max_permissions` users and groups, or whose level is hidden from the crawl user, counts as one whose
+permissions cannot be read.
+
 What is not indexed, and is removed if an earlier crawl indexed it:
 
-- Issues which have a security level.
+- On Data Center, issues which have a security level.
 - Issues of team-managed (next-gen) projects, whose permissions cannot be read. Each project is logged
   once.
 - Issues which nobody may read, when `default_permissions` and the Permissions field are empty.
@@ -148,7 +156,7 @@ When the permissions of a project or of an issue cannot be read, its documents g
 `default_permissions`, and are not indexed if it is empty.
 This applies when Jira refuses or answers with something unexpected, such as 403 or 404. A failure which
 may not happen again (a network error, 401, 408, 429 or 5xx after the retries) fails the crawl, and so
-does a listing of issues which ends before all of it was read, so that no document is removed for it.
+does a listing of issues, group members or security level members which ends before all of it was read, so that no document is removed for it.
 
 Comments which are restricted to a group or role, and internal comments of service projects, are not
 included in `issue.comments`. On Data Center, a comment of a service project is included only when it

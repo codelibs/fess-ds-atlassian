@@ -19,10 +19,12 @@ import static org.codelibs.fess.ds.atlassian.MockAtlassianServer.json;
 import static org.codelibs.fess.ds.atlassian.MockAtlassianServer.status;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import org.codelibs.fess.app.service.FailureUrlService;
@@ -191,12 +193,118 @@ public class JiraPermissionSyncTest extends UnitDsTestCase {
         Assertions.assertEquals(List.of(group("devs")), roles(0));
     }
 
+    // ===== issue security levels =====
+
     @Test
-    public void test_secured_issues_are_skipped_and_removed() {
-        cloudProject("classic", grant("group", "devs"));
-        cloudIssues(List.of("3"), cloudIssue("1", "ABC-1", ""), cloudIssue("2", "ABC-2", "\"security\":{\"id\":\"100\"}"),
-                cloudIssue("3", "ABC-3", ""));
+    public void test_a_secured_issue_needs_both_the_project_and_the_level() {
+        cloudProject("classic", grant("group", "devs", "gid-devs"), grant("user", "acc-u"), grant("group", "readers", "gid-readers"));
+        level("100", member("group", "devs", "gid-devs"), member("group", "secret", "gid-secret"), member("user", "acc-u", null),
+                member("reporter", null, null));
+        members("gid-devs", "acc-bob");
+        members("gid-readers", "acc-carol", "acc-dave");
+        members("gid-secret", "acc-carol", "acc-eve");
+        cloudIssues(cloudIssue("1", "ABC-1", secured("100") + ",\"reporter\":" + account("acc-rep", "rep@example.com")));
+        crawl("default_permissions={role}auditor", SCRIPT);
+
+        // devs is in both layers; carol is in readers and secret; the reporter may not browse the project
+        Assertions.assertEquals(
+                sorted(group("devs"), user("u@example.com"), user("bob@example.com"), user("carol@example.com"), "Rauditor"),
+                sorted(roles(0)));
+        Assertions.assertTrue(deleted.isEmpty());
+    }
+
+    @Test
+    public void test_anyone_browsing_leaves_the_level_and_no_public_role() {
+        cloudProject("classic", grant("anyone", null));
+        level("100", member("user", "acc-u", null), member("projectRole", "10", "10"));
+        cloudIssues(cloudIssue("1", "ABC-1", secured("100")));
+        crawl("public_permissions={role}guest", SCRIPT);
+
+        Assertions.assertEquals(sorted(group("role-group"), user("u@example.com"), user("actor@example.com")), sorted(roles(0)));
+    }
+
+    @Test
+    public void test_group_members_are_paged_and_read_once() {
+        cloudProject("classic", grant("group", "a", "gid-a"));
+        level("100", member("group", "b", "gid-b"));
+        server.on("/rest/api/3/group/member", r -> {
+            final boolean first = "0".equals(r.query().get("startAt"));
+            return "gid-a".equals(r.query().get("groupId"))
+                    ? json("{\"values\":[" + account(first ? "acc-x" : "acc-y", null) + "],\"isLast\":" + !first + "}")
+                    : json("{\"values\":[" + account("acc-y", null) + "],\"isLast\":true}");
+        });
+        groupNames();
+        cloudIssues(cloudIssue("1", "ABC-1", secured("100")), cloudIssue("2", "ABC-2", secured("100")));
+        crawl("user_name=account_id", SCRIPT);
+
+        Assertions.assertEquals(List.of(user("acc-y")), roles(0));
+        Assertions.assertEquals(List.of(user("acc-y")), roles(1));
+        Assertions.assertEquals(3, count("/rest/api/3/group/member"));
+        Assertions.assertEquals(1, count("/rest/api/3/issuesecurityschemes/level/member") - 1);
+    }
+
+    @Test
+    public void test_members_of_another_level_are_not_counted() {
+        cloudProject("classic", grant("user", "acc-u"), grant("user", "acc-v"));
+        server.on("/rest/api/3/issuesecurityschemes/level/member",
+                r -> json("{\"values\":[{\"issueSecurityLevelId\":\"100\",\"holder\":{\"type\":\"user\",\"parameter\":\"acc-u\"}},"
+                        + "{\"issueSecurityLevelId\":\"200\",\"holder\":{\"type\":\"user\",\"parameter\":\"acc-v\"}}],\"isLast\":true}"));
+        cloudIssues(cloudIssue("1", "ABC-1", secured("100")));
+        crawl("user_name=account_id", SCRIPT);
+
+        Assertions.assertEquals(List.of(user("acc-u")), roles(0));
+    }
+
+    @Test
+    public void test_more_roles_than_the_maximum_count_as_unreadable() {
+        cloudProject("classic", grant("group", "devs", "gid-devs"));
+        level("100", member("group", "devs", "gid-devs"));
+        members("gid-devs", "acc-a", "acc-b", "acc-c");
+        cloudIssues(cloudIssue("1", "ABC-1", secured("100")));
+        crawl("max_permissions=3\ndefault_permissions={role}auditor", SCRIPT);
+
+        Assertions.assertEquals(List.of("Rauditor"), roles(0));
+    }
+
+    @Test
+    public void test_unreadable_group_members_leave_only_the_default_permissions() {
+        cloudProject("classic", grant("group", "devs", "gid-devs"));
+        level("100", member("group", "devs", "gid-devs"));
+        server.on("/rest/api/3/group/member", r -> status(403, "{}"));
+        cloudIssues(cloudIssue("1", "ABC-1", secured("100")));
         crawl("", SCRIPT);
+
+        Assertions.assertTrue(stored.isEmpty());
+        Assertions.assertEquals(1, deleted.size());
+    }
+
+    @Test
+    public void test_a_secured_issue_with_a_hidden_level_is_unreadable() {
+        cloudProject("classic", grant("group", "devs", "gid-devs"));
+        level("100", member("group", "devs", "gid-devs"));
+        cloudIssues(List.of("1"), cloudIssue("1", "ABC-1", ""));
+        crawl("default_permissions={role}auditor", SCRIPT);
+
+        Assertions.assertEquals(List.of("Rauditor"), roles(0));
+    }
+
+    @Test
+    public void test_forbidden_security_levels_fail_the_crawl() {
+        cloudProject("classic", grant("group", "devs"));
+        cloudIssues(cloudIssue("1", "ABC-1", ""));
+        server.on("/rest/api/3/issuesecurityschemes/level/member", r -> status(403, "{}"));
+
+        Assertions.assertThrows(DataStoreException.class, () -> crawl("", SCRIPT));
+        Assertions.assertTrue(stored.isEmpty());
+    }
+
+    @Test
+    public void test_secured_issues_of_data_center_are_skipped_and_removed() {
+        dataCenterProject("software", grant("group", "devs"));
+        search("/rest/api/2/search", List.of("3"), dataCenterIssue("1", "ABC-1", ""), dataCenterIssue("2", "ABC-2", secured("100")),
+                dataCenterIssue("3", "ABC-3", ""));
+        server.on("/rest/api/2/issue/1/comment", r -> json("{\"comments\":[]}"));
+        crawl("deployment=datacenter\nuser_name=username", SCRIPT);
 
         Assertions.assertEquals(1, stored.size());
         Assertions.assertEquals(server.getBaseUrl() + "/browse/ABC-1", stored.get(0).get("url"));
@@ -431,6 +539,39 @@ public class JiraPermissionSyncTest extends UnitDsTestCase {
         assertTransientFailure("/rest/api/3/user", failure(503));
     }
 
+    @Test
+    public void test_a_transient_failure_of_a_security_level_fails_the_crawl() {
+        assertTransientLevelFailure("/rest/api/3/issuesecurityschemes/level/member", failure(503));
+        assertTransientLevelFailure("/rest/api/3/group/member", failure(500));
+        assertTransientLevelFailure("/rest/api/3/group/bulk", failure(429));
+    }
+
+    private void assertTransientLevelFailure(final String path, final MockAtlassianServer.MockResponse response) {
+        cloudProject("classic", grant("group", "devs", "gid-devs"));
+        level("100", member("group", "devs", "gid-devs"));
+        members("gid-devs", "acc-a");
+        cloudIssues(cloudIssue("1", "ABC-1", secured("100")));
+        // the preflight asks for one member and no level
+        server.on(path,
+                r -> r.path().endsWith("level/member") && !r.query().containsKey("levelId") ? json("{\"values\":[],\"isLast\":true}")
+                        : response);
+
+        assertCrawlFails("default_permissions={role}auditor");
+        Assertions.assertTrue(stored.isEmpty(), stored.toString());
+    }
+
+    @Test
+    public void test_a_member_listing_cut_short_fails_the_crawl() {
+        assertTransientLevelFailure("/rest/api/3/group/member", json("{\"values\":[],\"isLast\":false}"));
+        assertTransientLevelFailure("/rest/api/3/issuesecurityschemes/level/member", json("{\"values\":[],\"isLast\":false}"));
+    }
+
+    @Test
+    public void test_a_member_listing_which_ignores_the_offset_fails_the_crawl() {
+        assertTransientLevelFailure("/rest/api/3/group/member",
+                json("{\"values\":[" + account("acc-a", null) + "],\"startAt\":0,\"isLast\":false}"));
+    }
+
     private void assertTransientFailure(final String path, final MockAtlassianServer.MockResponse response) {
         cloudProject("classic", grant("group", "devs"), grant("projectRole", "10"), grant("user", "acc-u"));
         cloudIssues(cloudIssue("1", "ABC-1", ""), cloudIssue("2", "ABC-2", ""));
@@ -522,6 +663,7 @@ public class JiraPermissionSyncTest extends UnitDsTestCase {
     }
 
     private void cloudProject(final String style, final String... grants) {
+        server.on("/rest/api/3/issuesecurityschemes/level/member", r -> json("{\"values\":[],\"isLast\":true}"));
         server.on("/rest/api/3/applicationrole",
                 r -> json("[{\"key\":\"jira-software\",\"groupDetails\":[{\"name\":\"software-users\",\"groupId\":\"g1\"}]},"
                         + "{\"key\":\"jira-core\",\"groups\":[\"core-users\"]}]"));
@@ -566,6 +708,36 @@ public class JiraPermissionSyncTest extends UnitDsTestCase {
             }
             return json("{\"issues\":[" + String.join(",", issues) + "],\"isLast\":true,\"total\":" + issues.length + "}");
         });
+    }
+
+    private static String secured(final String levelId) {
+        return "\"security\":{\"id\":\"" + levelId + "\"}";
+    }
+
+    private static String member(final String type, final String parameter, final String value) {
+        return "{\"type\":\"" + type + "\"" + (parameter == null ? "" : ",\"parameter\":\"" + parameter + "\"")
+                + (value == null ? "" : ",\"value\":\"" + value + "\"") + "}";
+    }
+
+    private void level(final String levelId, final String... holders) {
+        server.on("/rest/api/3/issuesecurityschemes/level/member",
+                r -> json("{\"values\":[" + Arrays.stream(holders)
+                        .map(holder -> "{\"issueSecurityLevelId\":\"" + levelId + "\",\"holder\":" + holder + "}")
+                        .collect(Collectors.joining(",")) + "],\"isLast\":true}"));
+        groupNames();
+    }
+
+    private void groupNames() {
+        server.on("/rest/api/3/group/bulk", r -> json("{\"values\":[{\"groupId\":\"" + r.query().get("groupId") + "\",\"name\":\""
+                + r.query().get("groupId").substring(4) + "\"}],\"isLast\":true}"));
+    }
+
+    private final Map<String, String> groupMembers = new ConcurrentHashMap<>();
+
+    private void members(final String groupId, final String... ids) {
+        groupMembers.put(groupId, Arrays.stream(ids).map(id -> account(id, null)).collect(Collectors.joining(",")));
+        server.on("/rest/api/3/group/member",
+                r -> json("{\"values\":[" + groupMembers.getOrDefault(r.query().get("groupId"), "") + "],\"isLast\":true}"));
     }
 
     private void comments(final String issueId, final String comments) {

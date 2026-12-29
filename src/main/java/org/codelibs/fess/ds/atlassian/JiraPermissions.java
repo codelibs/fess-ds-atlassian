@@ -16,12 +16,14 @@
 package org.codelibs.fess.ds.atlassian;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -31,8 +33,11 @@ import org.codelibs.fess.ds.atlassian.api.jira.JiraClient;
 import org.codelibs.fess.ds.atlassian.api.jira.domain.Comment;
 import org.codelibs.fess.ds.atlassian.api.jira.domain.Fields;
 import org.codelibs.fess.ds.atlassian.api.jira.domain.Issue;
+import org.codelibs.fess.ds.atlassian.api.paging.ListingCutShortException;
 import org.codelibs.fess.ds.atlassian.permission.AtlassianGroup;
 import org.codelibs.fess.ds.atlassian.permission.AtlassianUser;
+import org.codelibs.fess.ds.atlassian.permission.GroupMemberCache;
+import org.codelibs.fess.ds.atlassian.permission.LayerIntersection;
 import org.codelibs.fess.ds.atlassian.permission.Memo;
 import org.codelibs.fess.ds.atlassian.permission.Principals;
 import org.codelibs.fess.ds.atlassian.permission.RoleMapper;
@@ -40,10 +45,11 @@ import org.codelibs.fess.ds.atlassian.permission.UserName;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /**
  * Who may read the issues of a Jira site during one crawl: the Browse Projects grants of the
- * permission scheme of each project.
+ * permission scheme of each project, narrowed on Cloud by the security level of the issue.
  */
 class JiraPermissions {
 
@@ -57,6 +63,8 @@ class JiraPermissions {
 
     private static final String PUBLIC_COMMENT_PROPERTY = "sd.public.comment";
 
+    private static final String LEVEL_MEMBERS = "/issuesecurityschemes/level/member";
+
     /**
      * What to do with an issue.
      *
@@ -67,9 +75,16 @@ class JiraPermissions {
     }
 
     /**
-     * A project. The principals are null when they cannot be read.
+     * The holders of a permission scheme or of a security level. The reporter and the assignee are
+     * those of each issue.
      */
-    private record Project(boolean teamManaged, boolean serviceDesk, Principals principals, boolean reporter, boolean assignee) {
+    private record Layer(Principals principals, boolean reporter, boolean assignee) {
+    }
+
+    /**
+     * A project. The browse layer is null when it cannot be read.
+     */
+    private record Project(boolean teamManaged, boolean serviceDesk, JsonNode json, Layer browse) {
     }
 
     private final JiraClient client;
@@ -94,13 +109,22 @@ class JiraPermissions {
 
     private final Memo<String, AtlassianUser> users = new Memo<>();
 
+    private final Memo<String, Layer> levels = new Memo<>();
+
+    private final Memo<String, String> groupNames = new Memo<>();
+
+    private final GroupMemberCache groupMembers = new GroupMemberCache(this::loadMembers);
+
+    private final int maxPermissions;
+
     JiraPermissions(final JiraClient client, final UserName userName, final List<String> defaultRoles, final List<String> publicRoles,
-            final List<String> configRoles) {
+            final List<String> configRoles, final int maxPermissions) {
         this.client = client;
         this.cloud = client.getEndpointStrategy().getDeployment() == Deployment.CLOUD;
         this.defaultRoles = defaultRoles;
         this.publicRoles = publicRoles;
         this.configRoles = configRoles;
+        this.maxPermissions = maxPermissions;
         this.roleMapper = new RoleMapper(userName, user -> findUser("username", user.id()));
     }
 
@@ -122,18 +146,23 @@ class JiraPermissions {
             }
             // the security field of an issue may be hidden, so the secured issues are also searched for
             client.getIssues(SECURED_JQL, new String[] { "id" }, issue -> securedIds.add(issue.getId()));
+            if (cloud) {
+                client.getJson(LEVEL_MEMBERS, Map.of("maxResults", "1"));
+            }
         } catch (final AtlassianDataStoreException e) {
             throw new AtlassianDataStoreException(
                     "Cannot read the permissions of Jira. issue.roles needs a user with the Administer Jira permission.", e);
         }
         if (!securedIds.isEmpty()) {
-            logger.info("{} issues have a security level and are not indexed.", securedIds.size());
+            logger.info("At least {} issues have a security level.", securedIds.size());
         }
     }
 
     Decision decide(final Issue issue) {
         final Fields fields = issue.getFields();
-        if (fields.getSecurity() != null || securedIds.contains(issue.getId())) {
+        final boolean secured = fields.getSecurity() != null || securedIds.contains(issue.getId());
+        // Data Center does not tell who is in a security level
+        if (secured && !cloud) {
             return new Decision(List.of(), "it has a security level");
         }
         final Project project = getProject(fields);
@@ -144,16 +173,25 @@ class JiraPermissions {
         if (project.teamManaged()) {
             return new Decision(List.of(), "its project is team-managed");
         }
-        if (project.principals() == null) {
+        if (project.browse() == null) {
             return new Decision(defaultRoles, null);
         }
         try {
-            final Principals principals = new Principals(project.principals());
-            if (project.reporter()) {
-                principals.addUser(toUser(fields.getReporter()));
-            }
-            if (project.assignee()) {
-                principals.addUser(toUser(fields.getAssignee()));
+            Principals principals = toPrincipals(project.browse(), fields);
+            if (secured) {
+                final Object levelId = fields.getSecurity() == null ? null : fields.getSecurity().get("id");
+                if (levelId == null) {
+                    logger.warn("The security level of {} is hidden from the crawl user.", issue.getKey());
+                    return new Decision(defaultRoles, null);
+                }
+                final String key = fields.getProject().get("key").toString();
+                final Layer level = levels.get(key + "/" + levelId, () -> loadLevel(key, project.json(), levelId.toString()));
+                principals = LayerIntersection.intersect(principals, toPrincipals(level, fields), groupMembers);
+                // counted before the users are named, which may take a request for each of them
+                if (principals.getUsers().size() + principals.getGroups().size() > maxPermissions) {
+                    logger.warn("{} has more readers than max_permissions={}.", issue.getKey(), maxPermissions);
+                    return new Decision(defaultRoles, null);
+                }
             }
             final Set<String> roles = new LinkedHashSet<>(roleMapper.toRoles(principals));
             roles.addAll(defaultRoles);
@@ -166,6 +204,17 @@ class JiraPermissions {
             logger.warn("Cannot read the users who may read {}.", issue.getKey(), e);
             return new Decision(defaultRoles, null);
         }
+    }
+
+    private Principals toPrincipals(final Layer layer, final Fields fields) {
+        final Principals principals = new Principals(layer.principals());
+        if (layer.reporter()) {
+            principals.addUser(toUser(fields.getReporter()));
+        }
+        if (layer.assignee()) {
+            principals.addUser(toUser(fields.getAssignee()));
+        }
+        return principals;
     }
 
     /**
@@ -206,7 +255,7 @@ class JiraPermissions {
             serviceDesk = "service_desk".equals(project.path("projectTypeKey").asText());
             if (cloud && ("next-gen".equals(project.path("style").asText()) || project.path("simplified").asBoolean(false))) {
                 logger.info("The project {} is team-managed, whose permissions cannot be read, so its issues are not indexed.", key);
-                return new Project(true, serviceDesk, null, false, false);
+                return new Project(true, serviceDesk, project, null);
             }
             final String schemeId = client.getJson("/project/" + key + "/permissionscheme", Map.of()).path("id").asText("");
             if (schemeId.isEmpty()) {
@@ -218,24 +267,107 @@ class JiraPermissions {
             if (!grants.isArray()) {
                 throw new AtlassianDataStoreException("The permission scheme " + schemeId + " has no grants.");
             }
-            final Principals principals = new Principals();
-            boolean reporter = false;
-            boolean assignee = false;
+            final List<JsonNode> holders = new ArrayList<>();
             for (final JsonNode grant : grants) {
-                if (!BROWSE_PROJECTS.equals(grant.path("permission").asText())) {
-                    continue;
-                }
-                final JsonNode holder = grant.path("holder");
-                switch (holder.path("type").asText()) {
-                case "reporter" -> reporter = true;
-                case "assignee" -> assignee = true;
-                default -> addHolder(principals, holder, key, project);
+                if (BROWSE_PROJECTS.equals(grant.path("permission").asText())) {
+                    holders.add(grant.path("holder"));
                 }
             }
-            return new Project(false, serviceDesk, principals, reporter, assignee);
+            return new Project(false, serviceDesk, project, readLayer(holders, key, project));
         } catch (final AtlassianDataStoreException e) {
             logger.warn("Cannot read the permissions of the project {}.", key, e);
-            return new Project(false, serviceDesk, null, false, false);
+            return new Project(false, serviceDesk, null, null);
+        }
+    }
+
+    private Layer readLayer(final List<JsonNode> holders, final String projectKey, final JsonNode project) {
+        final Principals principals = new Principals();
+        boolean reporter = false;
+        boolean assignee = false;
+        for (final JsonNode holder : holders) {
+            switch (holder.path("type").asText()) {
+            case "reporter" -> reporter = true;
+            case "assignee" -> assignee = true;
+            default -> addHolder(principals, holder, projectKey, project);
+            }
+        }
+        return new Layer(principals, reporter, assignee);
+    }
+
+    private Layer loadLevel(final String projectKey, final JsonNode project, final String levelId) {
+        final List<JsonNode> holders = new ArrayList<>();
+        forEachValue(LEVEL_MEMBERS, Map.of("levelId", levelId), member -> {
+            // the members of another level must never be added
+            if (levelId.equals(member.path("issueSecurityLevelId").asText())) {
+                holders.add(toLevelHolder(member.path("holder")));
+            }
+        });
+        return readLayer(holders, projectKey, project);
+    }
+
+    /**
+     * Gives a holder of a security level the parameter a permission scheme has: the name of a group,
+     * and the id of anything else.
+     */
+    private JsonNode toLevelHolder(final JsonNode holder) {
+        final String value = holder.path("value").asText("");
+        if (value.isEmpty()) {
+            return holder;
+        }
+        final ObjectNode copy = holder.deepCopy();
+        if ("group".equals(holder.path("type").asText())) {
+            copy.put("parameter", groupNames.get(value, () -> loadGroupName(value)));
+        } else if (holder.path("parameter").asText("").isEmpty()) {
+            copy.put("parameter", value);
+        }
+        return copy;
+    }
+
+    private String loadGroupName(final String groupId) {
+        for (final JsonNode group : client.getJson("/group/bulk", Map.of("groupId", groupId)).path("values")) {
+            if (groupId.equals(group.path("groupId").asText())) {
+                return group.path("name").asText();
+            }
+        }
+        throw new AtlassianDataStoreException("There is no group " + groupId + ".");
+    }
+
+    private Set<AtlassianUser> loadMembers(final AtlassianGroup group) {
+        final Set<AtlassianUser> members = new LinkedHashSet<>();
+        forEachValue("/group/member", group.id() != null ? Map.of("groupId", group.id()) : Map.of("groupname", group.name()), node -> {
+            final AtlassianUser user = AtlassianUser.of(node, cloud);
+            if (user != null) {
+                members.add(user);
+            }
+        });
+        return members;
+    }
+
+    private void forEachValue(final String path, final Map<String, String> params, final Consumer<JsonNode> consumer) {
+        int startAt = 0;
+        while (true) {
+            final Map<String, String> query = new HashMap<>(params);
+            query.put("startAt", Integer.toString(startAt));
+            final JsonNode page = client.getJson(path, query);
+            final JsonNode values = page.path("values");
+            if (!values.isArray()) {
+                throw new AtlassianDataStoreException("No list in the response of " + path);
+            }
+            // a part of the members would narrow the readers, and an issue nobody may read is removed
+            if (page.has("startAt") && page.path("startAt").asInt() != startAt) {
+                throw new ListingCutShortException("The paging of " + path + " does not advance.");
+            }
+            values.forEach(consumer);
+            if (page.path("isLast").asBoolean(false)) {
+                return;
+            }
+            if (values.isEmpty()) {
+                if (page.has("isLast")) {
+                    throw new ListingCutShortException("The listing of " + path + " was cut short: an empty page reported more results.");
+                }
+                return;
+            }
+            startAt += values.size();
         }
     }
 
