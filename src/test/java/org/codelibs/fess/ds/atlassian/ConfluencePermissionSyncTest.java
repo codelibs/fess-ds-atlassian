@@ -18,6 +18,7 @@ package org.codelibs.fess.ds.atlassian;
 import static org.codelibs.fess.ds.atlassian.MockAtlassianServer.json;
 import static org.codelibs.fess.ds.atlassian.MockAtlassianServer.status;
 
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
@@ -46,6 +47,7 @@ import org.codelibs.fess.opensearch.config.exentity.CrawlingConfig;
 import org.codelibs.fess.opensearch.config.exentity.DataConfig;
 import org.codelibs.fess.opensearch.config.exentity.FailureUrl;
 import org.codelibs.fess.script.ScriptEngineFactory;
+import org.codelibs.fess.mylasta.direction.FessConfig;
 import org.codelibs.fess.util.ComponentUtil;
 import org.codelibs.fesen.opensearch.index.query.QueryBuilder;
 import org.junit.jupiter.api.Assertions;
@@ -557,12 +559,32 @@ public class ConfluencePermissionSyncTest extends UnitDsTestCase {
         assertMissingBodiesAreIndexed("view", () -> crawl("", "url=content.view_url\ncontent=content.body\ncomment=content.comments"));
     }
 
+    @Test
+    public void test_a_missing_body_is_a_failure_when_content_exceptions_are_not_ignored() {
+        final FessConfig original = ComponentUtil.getFessConfig();
+        ComponentUtil
+                .setFessConfig((FessConfig) Proxy.newProxyInstance(FessConfig.class.getClassLoader(), new Class<?>[] { FessConfig.class },
+                        (proxy, method, args) -> "isCrawlerIgnoreContentException".equals(method.getName()) ? Boolean.FALSE
+                                : method.invoke(original, args)));
+        page("1", List.of(), "");
+        page("2", List.of(), "");
+        server.on("/wiki/rest/api/search",
+                r -> isCommentSearch(r) ? results()
+                        : results(withBody("1", "page", ",\"body\":{\"_expandable\":{}}"),
+                                withBody("2", "page", ",\"body\":{\"storage\":{\"value\":\"text\"}}")));
+
+        crawl("", SCRIPT);
+
+        Assertions.assertEquals(1, stored.size());
+        Assertions.assertEquals("text", stored.get(0).get("content").toString().trim());
+    }
+
     private void assertMissingBodiesAreIndexed(final String representation, final Runnable crawl) {
         server.on("/wiki/rest/api/search",
                 r -> isCommentSearch(r) ? results(withBody("5", "comment", ",\"body\":{\"_expandable\":{}}"), withBody("6", "comment", ""))
                         : results(withBody("1", "page", ",\"body\":{\"" + representation + "\":{}}"),
                                 withBody("2", "page", ",\"body\":{\"_expandable\":{}}"), withBody("3", "page", ""),
-                                withBody("4", "page", ",\"body\":null")));
+                                withBody("4", "page", ",\"body\":null,\"version\":null")));
 
         crawl.run();
 

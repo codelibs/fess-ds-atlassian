@@ -352,6 +352,9 @@ public class ConfluenceDataStore extends AtlassianDataStore {
      */
     private String getBodyText(final String contentId, final String body, final boolean storage) {
         if (body == null) {
+            if (!ComponentUtil.getFessConfig().isCrawlerIgnoreContentException()) {
+                throw new CrawlingAccessException("No body was returned for the content " + contentId + " or one of its comments.");
+            }
             logger.warn("No body was returned for the content {} or one of its comments, so that text is not indexed.", contentId);
             return StringUtil.EMPTY;
         }

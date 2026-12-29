@@ -145,6 +145,9 @@ public class Content {
      */
     @JsonProperty("version")
     public void unpackVersion(final Map<String, Object> version) {
+        if (version == null) {
+            return;
+        }
         final String when = (String) version.get("when");
         if (when == null) {
             return;
