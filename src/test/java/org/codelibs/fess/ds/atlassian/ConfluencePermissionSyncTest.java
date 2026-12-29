@@ -192,9 +192,61 @@ public class ConfluencePermissionSyncTest extends UnitDsTestCase {
         page("1", List.of(), "", grant("group", "gid-devs"), grant("group", "gid-ops"), grant("user", "acc-r"), update("user", "acc-u"));
         crawl("", SCRIPT);
 
-        // devs is in both layers; acc-d2 is in ops and devs; acc-r and acc-o1 may not view the space
-        Assertions.assertEquals(sorted(groupRole("devs"), userRole("acc-d1@example.com"), userRole("acc-d2@example.com")),
+        // devs is in both layers; acc-d2 is in ops and devs; acc-u may edit and so view; acc-r and acc-o1 may not view the space
+        Assertions.assertEquals(
+                sorted(groupRole("devs"), userRole("acc-d1@example.com"), userRole("acc-d2@example.com"), userRole("acc-u@example.com")),
                 sorted(roles(0)));
+    }
+
+    @Test
+    public void test_a_page_restricted_to_its_editors_is_not_readable_by_the_space() {
+        pages("1");
+        page("1", List.of(), "", update("user", "acc-u"));
+        crawl("", SCRIPT);
+
+        Assertions.assertEquals(List.of(userRole("acc-u@example.com")), roles(0));
+    }
+
+    @Test
+    public void test_an_ancestor_restricted_to_its_editors_narrows_the_readers() {
+        pages("3");
+        page("3", List.of(ancestor("1", "page")), "");
+        permissions("pages/1", update("user", "acc-u"));
+        ancestors("pages/1");
+        crawl("", SCRIPT);
+
+        Assertions.assertEquals(List.of(userRole("acc-u@example.com")), roles(0));
+    }
+
+    @Test
+    public void test_an_edit_restriction_does_not_narrow_the_readers() {
+        pages("1");
+        page("1", List.of(), "", update("user", "acc-u"));
+        state("pages/1", "EDIT_RESTRICTED");
+        crawl("", SCRIPT);
+
+        Assertions.assertEquals(sorted(groupRole("devs"), groupRole("staff"), userRole("acc-u@example.com")), sorted(roles(0)));
+    }
+
+    @Test
+    public void test_a_view_restriction_which_names_nobody_hides_the_page() {
+        pages("1");
+        page("1", List.of(), "");
+        state("pages/1", "VIEW_RESTRICTED");
+        crawl("", SCRIPT);
+
+        Assertions.assertTrue(stored.isEmpty());
+        Assertions.assertEquals(1, deleted.size());
+    }
+
+    @Test
+    public void test_an_unknown_restriction_state_leaves_only_the_default_permissions() {
+        pages("1");
+        page("1", List.of(), "");
+        state("pages/1", "SOMETHING_NEW");
+        crawl("default_permissions={role}auditor", SCRIPT);
+
+        Assertions.assertEquals(List.of("Rauditor"), roles(0));
     }
 
     @Test
@@ -240,6 +292,7 @@ public class ConfluencePermissionSyncTest extends UnitDsTestCase {
     public void test_restriction_listing_is_paginated() {
         pages("1");
         page("1", List.of(), "");
+        state("pages/1", "VIEW_RESTRICTED");
         server.on("/wiki/api/v2/pages/1/permissions", r -> r.query().containsKey("cursor") ? results(grant("group", "gid-devs"))
                 : json("{\"results\":[],\"_links\":{\"next\":\"/wiki/api/v2/pages/1/permissions?cursor=c2\"}}"));
         crawl("", SCRIPT);
@@ -277,10 +330,12 @@ public class ConfluencePermissionSyncTest extends UnitDsTestCase {
         page("2", List.of(ancestor("8", "hologram")), "");
         // the restriction of the page, the ancestors and the restriction of an ancestor cannot be read
         page("3", List.of(), "");
+        state("pages/3", "VIEW_RESTRICTED");
         server.on("/wiki/api/v2/pages/3/permissions", r -> status(403, "{}"));
         permissions("pages/4");
         server.on("/wiki/api/v2/pages/4/ancestors", r -> status(404, "{}"));
         page("5", List.of(ancestor("7", "folder")), "");
+        state("folders/7", "VIEW_RESTRICTED");
         server.on("/wiki/api/v2/folders/7/permissions", r -> status(403, "{}"));
         ancestors("folders/7");
         crawl("default_permissions={role}auditor", SCRIPT, "Rowner");
@@ -336,6 +391,7 @@ public class ConfluencePermissionSyncTest extends UnitDsTestCase {
     public void test_a_restriction_listing_cut_short_fails_the_crawl() {
         pages("1");
         page("1", List.of(), "");
+        state("pages/1", "VIEW_RESTRICTED");
         server.on("/wiki/api/v2/pages/1/permissions", r -> r.query().containsKey("cursor") ? status(400, "{}")
                 : json("{\"results\":[],\"_links\":{\"next\":\"/wiki/api/v2/pages/1/permissions?cursor=c2\"}}"));
 
@@ -405,6 +461,7 @@ public class ConfluencePermissionSyncTest extends UnitDsTestCase {
         assertTransientFailure("/wiki/api/v2/pages/2/permissions", 500);
         assertTransientFailure("/wiki/api/v2/pages/2/ancestors", 429);
         assertTransientFailure("/wiki/api/v2/pages/1/permissions", 401);
+        assertTransientFailure("/wiki/api/v2/pages/2/restriction-state", 503);
     }
 
     @Test
@@ -419,6 +476,7 @@ public class ConfluencePermissionSyncTest extends UnitDsTestCase {
         page("2", List.of(ancestor("1", "page")), "", grant("group", "gid-devs"));
         // the preflight is given no page to read the permissions of
         server.on("/wiki/api/v2/pages", r -> results());
+        state("pages/1", "VIEW_RESTRICTED");
         server.on(path, r -> "1".equals(r.query().get("limit")) ? results()
                 : new MockAtlassianServer.MockResponse(status, Map.of("Retry-After", "0"), "{}"));
 
@@ -567,6 +625,11 @@ public class ConfluencePermissionSyncTest extends UnitDsTestCase {
 
     private void permissions(final String content, final String... grants) {
         server.on("/wiki/api/v2/" + content + "/permissions", r -> results(grants));
+        state(content, grants.length == 0 ? "OPEN" : "VIEW_RESTRICTED");
+    }
+
+    private void state(final String content, final String state) {
+        server.on("/wiki/api/v2/" + content + "/restriction-state", r -> json("{\"state\":\"" + state + "\"}"));
     }
 
     private void ancestors(final String content, final String... ancestors) {

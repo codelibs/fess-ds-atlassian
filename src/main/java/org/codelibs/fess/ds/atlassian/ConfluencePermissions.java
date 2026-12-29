@@ -111,6 +111,7 @@ class ConfluencePermissions {
             }
             for (final JsonNode page : client.getJson("/api/v2/pages", Map.of("limit", "1")).path("results")) {
                 final Node node = new Node("page", page.path("id").asText());
+                client.getJson(node.path() + "/restriction-state", Map.of());
                 client.getJson(node.path() + "/permissions", Map.of("limit", "1"));
                 client.getJson(node.path() + "/ancestors", Map.of("limit", "1"));
             }
@@ -187,17 +188,27 @@ class ConfluencePermissions {
         return principals;
     }
 
+    /**
+     * A principal holds either {@code read} or {@code update}, and the latter includes viewing, so the
+     * listed permissions do not tell whether viewing is restricted: the restriction state does.
+     */
     private Restriction loadRestriction(final Node node) {
+        final String state = client.getJson(node.path() + "/restriction-state", Map.of()).path("state").asText();
+        if ("OPEN".equals(state) || "EDIT_RESTRICTED".equals(state)) {
+            return new Restriction(null);
+        }
+        if (!"VIEW_RESTRICTED".equals(state)) {
+            throw new AtlassianDataStoreException("Unknown restriction state of " + node + ": " + state);
+        }
         final Principals principals = new Principals();
-        final boolean[] restricted = new boolean[1];
-        forEachResult(node.path() + "/permissions", Map.of("operation", "read"), entry -> {
-            if ("read".equals(entry.path("operation").asText())) {
-                restricted[0] = true;
+        forEachResult(node.path() + "/permissions", Map.of(), entry -> {
+            final String operation = entry.path("operation").asText();
+            if ("read".equals(operation) || "update".equals(operation)) {
                 final JsonNode principal = entry.path("principal");
                 addPrincipal(principals, principal.path("principalType").asText(), principal.path("principalId").asText());
             }
         });
-        return new Restriction(restricted[0] ? principals : null);
+        return new Restriction(principals);
     }
 
     private void addPrincipal(final Principals principals, final String type, final String id) {
