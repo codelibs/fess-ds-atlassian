@@ -89,8 +89,10 @@ public class FailedItemLogTest extends UnitDsTestCase {
                 return "";
             }
         };
-        final Content content =
-                GetContentsRequest.parseResponse("{\"results\":[{\"content\":{\"id\":\"1\",\"title\":\"T\"}}]}").getContents().get(0);
+        final Content content = GetContentsRequest
+                .parseResponse("{\"results\":[{\"content\":{\"id\":\"1\",\"title\":\"T\",\"body\":{\"view\":{\"value\":\"\"}}}}]}")
+                .getContents()
+                .get(0);
         try (ConfluenceClient client = new ConfluenceClient(new DataConfig(), params())) {
             assertLogsTheUrlOnly(ConfluenceDataStore.class, "https://atlassian.example.com/pages/viewpage.action?pageId=1",
                     callback -> dataStore.processContent(new DataConfig(), callback, configMap(), params(), new HashMap<>(),

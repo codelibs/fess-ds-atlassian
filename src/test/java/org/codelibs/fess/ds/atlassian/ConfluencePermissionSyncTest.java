@@ -18,6 +18,7 @@ package org.codelibs.fess.ds.atlassian;
 import static org.codelibs.fess.ds.atlassian.MockAtlassianServer.json;
 import static org.codelibs.fess.ds.atlassian.MockAtlassianServer.status;
 
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
@@ -46,6 +47,7 @@ import org.codelibs.fess.opensearch.config.exentity.CrawlingConfig;
 import org.codelibs.fess.opensearch.config.exentity.DataConfig;
 import org.codelibs.fess.opensearch.config.exentity.FailureUrl;
 import org.codelibs.fess.script.ScriptEngineFactory;
+import org.codelibs.fess.mylasta.direction.FessConfig;
 import org.codelibs.fess.util.ComponentUtil;
 import org.codelibs.fesen.opensearch.index.query.QueryBuilder;
 import org.junit.jupiter.api.Assertions;
@@ -540,6 +542,80 @@ public class ConfluencePermissionSyncTest extends UnitDsTestCase {
                 .filter(r -> r.path().equals("/wiki/rest/api/search"))
                 .allMatch(r -> r.query().get("expand").contains("content.body.storage")
                         && !r.query().get("expand").contains("content.body.view")));
+    }
+
+    /** A page or a comment can come back without its body, for example when it was not expanded. */
+    @Test
+    public void test_a_missing_storage_body_is_indexed_as_empty_text() {
+        page("1", List.of(), "");
+        page("2", List.of(), "");
+        page("3", List.of(), "");
+        page("4", List.of(), "");
+        assertMissingBodiesAreIndexed("storage", () -> crawl("", SCRIPT));
+    }
+
+    @Test
+    public void test_a_missing_view_body_is_indexed_as_empty_text() {
+        assertMissingBodiesAreIndexed("view", () -> crawl("", "url=content.view_url\ncontent=content.body\ncomment=content.comments"));
+    }
+
+    @Test
+    public void test_a_missing_body_is_a_failure_when_content_exceptions_are_not_ignored() {
+        final FessConfig original = ComponentUtil.getFessConfig();
+        ComponentUtil
+                .setFessConfig((FessConfig) Proxy.newProxyInstance(FessConfig.class.getClassLoader(), new Class<?>[] { FessConfig.class },
+                        (proxy, method, args) -> "isCrawlerIgnoreContentException".equals(method.getName()) ? Boolean.FALSE
+                                : method.invoke(original, args)));
+        page("1", List.of(), "");
+        page("2", List.of(), "");
+        server.on("/wiki/rest/api/search",
+                r -> isCommentSearch(r) ? results()
+                        : results(withBody("1", "page", ",\"body\":{\"_expandable\":{}}"),
+                                withBody("2", "page", ",\"body\":{\"storage\":{\"value\":\"text\"}}")));
+
+        crawl("", SCRIPT);
+
+        Assertions.assertEquals(1, stored.size());
+        Assertions.assertEquals("text", stored.get(0).get("content").toString().trim());
+    }
+
+    /** A search result without its content has nothing to index or to name. */
+    @Test
+    public void test_a_result_without_content_is_skipped() {
+        final String[] results = new String[41];
+        Arrays.fill(results, "{\"content\":null}");
+        results[40] = withBody("1", "page", ",\"body\":{\"view\":{\"value\":\"text\"}}");
+        server.on("/wiki/rest/api/search",
+                r -> isCommentSearch(r)
+                        ? results("{\"content\":null}", withBody("2", "comment", ",\"body\":{\"view\":{\"value\":\"reply\"}}"))
+                        : results(results));
+
+        crawl("", "url=content.view_url\ncontent=content.body\ncomment=content.comments");
+
+        Assertions.assertEquals(1, stored.size());
+        Assertions.assertEquals("reply", stored.get(0).get("comment").toString().trim());
+    }
+
+    private void assertMissingBodiesAreIndexed(final String representation, final Runnable crawl) {
+        server.on("/wiki/rest/api/search",
+                r -> isCommentSearch(r) ? results(withBody("5", "comment", ",\"body\":{\"_expandable\":{}}"), withBody("6", "comment", ""))
+                        : results(withBody("1", "page", ",\"body\":{\"" + representation + "\":{}}"),
+                                withBody("2", "page", ",\"body\":{\"_expandable\":{}}"), withBody("3", "page", ""),
+                                withBody("4", "page", ",\"body\":null,\"version\":null")));
+
+        crawl.run();
+
+        Assertions.assertEquals(4, stored.size());
+        for (final Map<String, Object> data : stored) {
+            Assertions.assertEquals("", data.get("content").toString().trim());
+            Assertions.assertEquals("", data.get("comment").toString().trim());
+        }
+        Assertions.assertTrue(deleted.isEmpty());
+    }
+
+    private static String withBody(final String id, final String type, final String body) {
+        return "{\"content\":{\"id\":\"" + id + "\",\"type\":\"" + type + "\",\"title\":\"T" + id
+                + "\",\"space\":{\"id\":100,\"key\":\"SP\"}" + body + "}}";
     }
 
     @Test
