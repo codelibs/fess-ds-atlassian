@@ -20,6 +20,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import org.codelibs.fess.ds.atlassian.api.AtlassianClient;
 import org.codelibs.fess.ds.atlassian.api.AtlassianProduct;
 import org.codelibs.fess.ds.atlassian.api.Deployment;
@@ -45,6 +48,8 @@ import com.fasterxml.jackson.databind.JsonNode;
  * Provides high-level methods for interacting with Confluence REST API.
  */
 public class ConfluenceClient extends AtlassianClient implements Closeable {
+
+    private static final Logger logger = LogManager.getLogger(ConfluenceClient.class);
 
     /** Default limit for content requests. */
     protected static final String DEFAULT_CONTENT_LIMIT = "25";
@@ -183,6 +188,17 @@ public class ConfluenceClient extends AtlassianClient implements Closeable {
         return confluenceApiUrl;
     }
 
+    /** A search result can come back without its content: there is nothing to index or to name. */
+    private static <T> Consumer<T> skipNull(final Consumer<T> consumer, final String description) {
+        return item -> {
+            if (item == null) {
+                logger.warn("Skipping a result without content in {}.", description);
+                return;
+            }
+            consumer.accept(item);
+        };
+    }
+
     /**
      * Retrieves all content pages using pagination and passes them to the consumer.
      *
@@ -229,7 +245,7 @@ public class ConfluenceClient extends AtlassianClient implements Closeable {
 
             final boolean last = contents.size() < contentLimit.intValue();
             return new Paginator.Page<>(contents, last ? PageCursor.done() : PageCursor.offset(offset + contents.size()));
-        }, consumer, completeListings);
+        }, skipNull(consumer, "Confluence contents"), completeListings);
     }
 
     /**
@@ -277,7 +293,7 @@ public class ConfluenceClient extends AtlassianClient implements Closeable {
 
             final boolean last = comments.size() < contentLimit.intValue();
             return new Paginator.Page<>(comments, last ? PageCursor.done() : PageCursor.offset(offset + comments.size()));
-        }, consumer);
+        }, skipNull(consumer, description));
     }
 
 }

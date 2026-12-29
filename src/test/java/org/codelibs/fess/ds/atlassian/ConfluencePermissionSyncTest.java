@@ -579,6 +579,23 @@ public class ConfluencePermissionSyncTest extends UnitDsTestCase {
         Assertions.assertEquals("text", stored.get(0).get("content").toString().trim());
     }
 
+    /** A search result without its content has nothing to index or to name. */
+    @Test
+    public void test_a_result_without_content_is_skipped() {
+        final String[] results = new String[41];
+        Arrays.fill(results, "{\"content\":null}");
+        results[40] = withBody("1", "page", ",\"body\":{\"view\":{\"value\":\"text\"}}");
+        server.on("/wiki/rest/api/search",
+                r -> isCommentSearch(r)
+                        ? results("{\"content\":null}", withBody("2", "comment", ",\"body\":{\"view\":{\"value\":\"reply\"}}"))
+                        : results(results));
+
+        crawl("", "url=content.view_url\ncontent=content.body\ncomment=content.comments");
+
+        Assertions.assertEquals(1, stored.size());
+        Assertions.assertEquals("reply", stored.get(0).get("comment").toString().trim());
+    }
+
     private void assertMissingBodiesAreIndexed(final String representation, final Runnable crawl) {
         server.on("/wiki/rest/api/search",
                 r -> isCommentSearch(r) ? results(withBody("5", "comment", ",\"body\":{\"_expandable\":{}}"), withBody("6", "comment", ""))
