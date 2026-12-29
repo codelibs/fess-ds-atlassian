@@ -196,7 +196,9 @@ public class GetContentsRequest extends AtlassianRequest {
      */
     public static GetContentsResponse parseResponse(final String json) {
         if (StringUtil.isBlank(json)) {
-            return new GetContentsResponse(Collections.emptyList());
+            final GetContentsResponse response = new GetContentsResponse(Collections.emptyList());
+            response.setCutShort(true);
+            return response;
         }
         try {
             final JsonNode rootNode = mapper.readTree(json);
@@ -219,7 +221,10 @@ public class GetContentsRequest extends AtlassianRequest {
             final JsonNode linksNode = rootNode.get("_links");
             final String nextCursor =
                     linksNode != null && linksNode.hasNonNull("next") ? extractCursor(linksNode.get("next").asText()) : null;
-            return new GetContentsResponse(contents, nextCursor, extractStart(rootNode));
+            final GetContentsResponse response = new GetContentsResponse(contents, nextCursor, extractStart(rootNode));
+            response.setCutShort(resultsNode == null || !resultsNode.isArray()
+                    || nextCursor == null && linksNode != null && linksNode.hasNonNull("next"));
+            return response;
         } catch (final IOException e) {
             throw new AtlassianDataStoreException("Failed to parse contents from: " + json, e);
         }

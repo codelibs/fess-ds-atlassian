@@ -15,33 +15,43 @@
  */
 package org.codelibs.fess.ds.atlassian;
 
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.codelibs.core.exception.InterruptedRuntimeException;
+import org.codelibs.core.lang.StringUtil;
 import org.codelibs.fess.Constants;
 import org.codelibs.fess.app.service.FailureUrlService;
 import org.codelibs.fess.crawler.exception.CrawlingAccessException;
 import org.codelibs.fess.crawler.exception.MultipleCrawlingAccessException;
 import org.codelibs.fess.crawler.filter.UrlFilter;
+import org.codelibs.fess.ds.atlassian.api.Deployment;
+import org.codelibs.fess.ds.atlassian.api.TransientAccessException;
 import org.codelibs.fess.ds.atlassian.api.confluence.ConfluenceClient;
 import org.codelibs.fess.ds.atlassian.api.confluence.domain.Content;
+import org.codelibs.fess.ds.atlassian.api.paging.ListingCutShortException;
 import org.codelibs.fess.ds.atlassian.api.confluence.domain.Space;
 import org.codelibs.fess.ds.callback.IndexUpdateCallback;
 import org.codelibs.fess.entity.DataStoreParams;
 import org.codelibs.fess.exception.DataStoreCrawlingException;
+import org.codelibs.fess.exception.DataStoreException;
 import org.codelibs.fess.helper.CrawlerStatsHelper;
 import org.codelibs.fess.helper.CrawlerStatsHelper.StatsAction;
 import org.codelibs.fess.helper.CrawlerStatsHelper.StatsKeyObject;
 import org.codelibs.fess.opensearch.config.exentity.DataConfig;
 import org.codelibs.fess.util.ComponentUtil;
+import org.lastaflute.taglib.function.LaFunctions;
 
 /**
  * Data store implementation for crawling Confluence content.
@@ -71,6 +81,16 @@ public class ConfluenceDataStore extends AtlassianDataStore {
     /** Script variable name for content view URL. */
     protected static final String CONTENT_VIEW_URL = "view_url";
 
+    /** Script variable name for the roles of those who may read the content. */
+    protected static final String CONTENT_ROLES = "roles";
+
+    /** The script value which holds the roles. */
+    private static final String ROLES_VALUE = CONTENT + "." + CONTENT_ROLES;
+
+    private static final String PERMISSIONS = "permissions";
+
+    private static final Pattern CDATA = Pattern.compile("<!\\[CDATA\\[(.*?)]]>", Pattern.DOTALL);
+
     /**
      * Default constructor.
      */
@@ -80,6 +100,11 @@ public class ConfluenceDataStore extends AtlassianDataStore {
     @Override
     protected String getName() {
         return this.getClass().getSimpleName();
+    }
+
+    @Override
+    protected String getRolesValue() {
+        return ROLES_VALUE;
     }
 
     @Override
@@ -97,8 +122,18 @@ public class ConfluenceDataStore extends AtlassianDataStore {
         // the crawl actually stops instead of merely logging an uncaught exception in the pool.
         final AtomicReference<DataStoreCrawlingException> abortException = new AtomicReference<>();
         try (final ConfluenceClient client = createClient(dataConfig, paramMap)) {
+            // before anything is stored, so that a crawl which cannot read the permissions stores nothing
+            final ConfluencePermissions permissions = usesRoles(scriptMap) ? createPermissions(client, paramMap, defaultDataMap) : null;
+            if (permissions != null) {
+                configMap.put(PERMISSIONS, permissions);
+            }
             try {
-                client.getContents(content -> {
+                // the rendered view shows the text of the content other macros include, as the crawl user reads it
+                client.getContents(permissions == null ? "view" : "storage", content -> {
+                    // with permissions, a listing which was cut short ends the crawl
+                    if (permissions != null && abortException.get() != null) {
+                        throw new CrawlStoppedException();
+                    }
                     if (!alive) {
                         throw new CrawlStoppedException();
                     }
@@ -187,16 +222,33 @@ public class ConfluenceDataStore extends AtlassianDataStore {
                 return;
             }
 
+            final ConfluencePermissions permissions = (ConfluencePermissions) configMap.get(PERMISSIONS);
+            List<String> roles = null;
+            if (permissions != null) {
+                roles = permissions.decide(content);
+                if (roles.isEmpty()) {
+                    logger.info("Skipped {} because nobody is allowed to read it.", url);
+                    // an earlier crawl may have indexed it with the permissions it had then
+                    deleteDocument(dataConfig, getDocumentUrl(CONTENT, CONTENT_VIEW_URL, scriptMap, paramMap, url));
+                    crawlerStatsHelper.discard(statsKey);
+                    return;
+                }
+            }
+
             logger.info("Crawling URL: {}", url);
 
             final Map<String, Object> resultMap = new LinkedHashMap<>(defaultDataMap);
             final Map<String, Object> contentMap = new HashMap<>();
 
             contentMap.put(CONTENT_TITLE, content.getTitle());
-            contentMap.put(CONTENT_BODY, getExtractedTextFromHtml(content.getBody()));
-            contentMap.put(CONTENT_COMMENTS, getContentComments(content, client));
+            contentMap.put(CONTENT_BODY, getBodyText(content.getBody(), permissions != null));
+            contentMap.put(CONTENT_COMMENTS,
+                    permissions == null ? getContentComments(content, client) : getStorageComments(content, client));
             contentMap.put(CONTENT_LAST_MODIFIED, getLastModifiedAsDate(content.getLastModified()));
             contentMap.put(CONTENT_VIEW_URL, url);
+            if (roles != null) {
+                contentMap.put(CONTENT_ROLES, new ArrayList<>(roles));
+            }
             resultMap.put(CONTENT, contentMap);
 
             crawlerStatsHelper.record(statsKey, StatsAction.PREPARED);
@@ -225,6 +277,9 @@ public class ConfluenceDataStore extends AtlassianDataStore {
 
             callback.store(localParams, dataMap);
             crawlerStatsHelper.record(statsKey, StatsAction.FINISHED);
+        } catch (final ListingCutShortException | TransientAccessException e) {
+            // skipping the content would let the sweep remove its document
+            throw new DataStoreCrawlingException(url, e.getMessage(), e, true);
         } catch (final CrawlingAccessException e) {
             logger.warn("Crawling Access Exception at : {}", url, e);
 
@@ -280,6 +335,38 @@ public class ConfluenceDataStore extends AtlassianDataStore {
         });
 
         return sb.toString();
+    }
+
+    private String getStorageComments(final Content content, final ConfluenceClient client) {
+        final StringBuilder sb = new StringBuilder();
+        client.getContentComments(content.getId(), "storage", comment -> {
+            sb.append("\n\n");
+            sb.append(getBodyText(comment.getBody(), true));
+        });
+        return sb.toString();
+    }
+
+    /** The CDATA sections of the storage format would be dropped as comments by the HTML parser. */
+    private String getBodyText(final String body, final boolean storage) {
+        return getExtractedTextFromHtml(
+                storage ? CDATA.matcher(body).replaceAll(match -> Matcher.quoteReplacement(LaFunctions.h(match.group(1)))) : body);
+    }
+
+    private ConfluencePermissions createPermissions(final ConfluenceClient client, final DataStoreParams paramMap,
+            final Map<String, Object> defaultDataMap) {
+        if (client.getEndpointStrategy().getDeployment() != Deployment.CLOUD) {
+            throw new DataStoreException(ROLES_VALUE + " is supported on Confluence Cloud only. Remove it from the script.");
+        }
+        final RoleSettings settings = createRoleSettings(paramMap, defaultDataMap, true, "contents");
+        if (StringUtil.isNotBlank(paramMap.getAsString(PUBLIC_PERMISSIONS))) {
+            logger.warn("{} is not used: anonymous access to a space cannot be read from Confluence.", PUBLIC_PERMISSIONS);
+        }
+        // a content which is not listed is removed by the stale document sweep
+        client.requireCompleteListings();
+        final ConfluencePermissions permissions = new ConfluencePermissions(client, settings.userName(), settings.defaultRoles(),
+                settings.configRoles(), getIntParam(paramMap, MAX_PERMISSIONS, 1000));
+        permissions.preflight();
+        return permissions;
     }
 
     /**

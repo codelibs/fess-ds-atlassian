@@ -18,11 +18,9 @@ package org.codelibs.fess.ds.atlassian;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -46,20 +44,14 @@ import org.codelibs.fess.ds.atlassian.api.jira.JiraClient;
 import org.codelibs.fess.ds.atlassian.api.jira.domain.Comment;
 import org.codelibs.fess.ds.atlassian.api.jira.domain.Issue;
 import org.codelibs.fess.ds.atlassian.api.paging.ListingCutShortException;
-import org.codelibs.fess.ds.atlassian.permission.UserName;
 import org.codelibs.fess.ds.callback.IndexUpdateCallback;
 import org.codelibs.fess.entity.DataStoreParams;
 import org.codelibs.fess.exception.DataStoreCrawlingException;
-import org.codelibs.fess.exception.DataStoreException;
 import org.codelibs.fess.helper.CrawlerStatsHelper;
 import org.codelibs.fess.helper.CrawlerStatsHelper.StatsAction;
 import org.codelibs.fess.helper.CrawlerStatsHelper.StatsKeyObject;
-import org.codelibs.fess.helper.PermissionHelper;
-import org.codelibs.fess.mylasta.direction.FessConfig;
 import org.codelibs.fess.opensearch.config.exentity.DataConfig;
 import org.codelibs.fess.util.ComponentUtil;
-import org.codelibs.fesen.opensearch.index.query.QueryBuilder;
-import org.codelibs.fesen.opensearch.index.query.QueryBuilders;
 
 /**
  * Data store implementation for crawling JIRA issues.
@@ -93,20 +85,6 @@ public class JiraDataStore extends AtlassianDataStore {
     /** Script variable name for the roles of those who may read the issue. */
     protected static final String ISSUE_ROLES = "roles";
 
-    /** Parameter key for what a user of Fess is called. */
-    protected static final String USER_NAME = "user_name";
-
-    /** Parameter key for the permissions added to every document. */
-    protected static final String DEFAULT_PERMISSIONS = "default_permissions";
-
-    /** Parameter key for the permissions added to the documents which anyone may read. */
-    protected static final String PUBLIC_PERMISSIONS = "public_permissions";
-
-    /** Parameter key for the maximum number of users and groups of an issue with a security level. */
-    protected static final String MAX_PERMISSIONS = "max_permissions";
-
-    private static final String KEEP_EXPIRES_DOCS = "keep_expires_docs";
-
     /** The script value which holds the roles; the permissions are read only when a script refers to it. */
     private static final String ROLES_VALUE = ISSUE + "." + ISSUE_ROLES;
 
@@ -121,16 +99,6 @@ public class JiraDataStore extends AtlassianDataStore {
     @Override
     protected String getName() {
         return this.getClass().getSimpleName();
-    }
-
-    @Override
-    public void store(final DataConfig config, final IndexUpdateCallback callback, final DataStoreParams initParamMap) {
-        // Documents which are no longer stored, such as those of issues which dropped out of the listing or may not be read
-        // any more, would keep their old roles until they expire, so the sweep removes expired documents as well.
-        if (usesRoles(config.getHandlerScriptMap()) && !config.getHandlerParameterMap().containsKey(KEEP_EXPIRES_DOCS)) {
-            initParamMap.put(KEEP_EXPIRES_DOCS, Constants.FALSE);
-        }
-        super.store(config, callback, initParamMap);
     }
 
     @Override
@@ -255,7 +223,7 @@ public class JiraDataStore extends AtlassianDataStore {
                     final String reason = decision.skipReason() != null ? decision.skipReason() : "nobody is allowed to read it";
                     logger.info("Skipped {} because {}.", url, reason);
                     // an earlier crawl may have indexed it with the permissions it had then
-                    deleteDocument(dataConfig, getDocumentUrl(scriptMap, paramMap, url));
+                    deleteDocument(dataConfig, getDocumentUrl(ISSUE, ISSUE_VIEW_URL, scriptMap, paramMap, url));
                     crawlerStatsHelper.discard(statsKey);
                     return;
                 }
@@ -357,105 +325,21 @@ public class JiraDataStore extends AtlassianDataStore {
         return sb.toString();
     }
 
-    private static boolean usesRoles(final Map<String, String> scriptMap) {
-        return scriptMap.values().stream().anyMatch(value -> value != null && value.contains(ROLES_VALUE));
+    @Override
+    protected String getRolesValue() {
+        return ROLES_VALUE;
     }
 
     private JiraPermissions createPermissions(final JiraClient client, final DataStoreParams paramMap,
             final Map<String, Object> defaultDataMap) {
-        final boolean cloud = client.getEndpointStrategy().getDeployment() == Deployment.CLOUD;
-        final List<UserName> accepted = List.of(UserName.EMAIL, cloud ? UserName.ACCOUNT_ID : UserName.USERNAME);
-        final String names = cloud ? "email or account_id" : "username or email";
-        final String value = paramMap.getAsString(USER_NAME, StringUtil.EMPTY).trim();
-        if (value.isEmpty()) {
-            throw new DataStoreException(
-                    USER_NAME + " is required when a script uses " + ROLES_VALUE + ": " + names + ", whichever names your Fess users.");
-        }
-        final UserName userName = accepted.stream()
-                .filter(name -> name.name().equalsIgnoreCase(value))
-                .findFirst()
-                .orElseThrow(() -> new DataStoreException(USER_NAME + " must be " + names + ": " + value));
-        final List<String> defaultRoles = toRoles(paramMap, DEFAULT_PERMISSIONS);
-        final List<String> publicRoles = toRoles(paramMap, PUBLIC_PERMISSIONS);
-        final List<String> configRoles = getConfigRoles(defaultDataMap);
-        final Set<String> guestRoles = new LinkedHashSet<>(defaultRoles);
-        guestRoles.addAll(configRoles);
-        guestRoles.retainAll(ComponentUtil.getFessConfig().getSearchGuestRoleList());
-        if (!guestRoles.isEmpty()) {
-            logger.warn(
-                    "{} holds the guest role(s) {}, so anonymous searches find the issues. Remove {role}guest from the "
-                            + "Permissions of the crawl config (and from {}) to restrict the issues to those who may read them.",
-                    ROLES_VALUE, guestRoles, DEFAULT_PERMISSIONS);
-        }
         // an issue which is not listed is removed by the stale document sweep
         client.requireCompleteListings();
-        final JiraPermissions permissions =
-                new JiraPermissions(client, userName, defaultRoles, publicRoles, configRoles, getIntParam(paramMap, MAX_PERMISSIONS, 1000));
+        final RoleSettings settings =
+                createRoleSettings(paramMap, defaultDataMap, client.getEndpointStrategy().getDeployment() == Deployment.CLOUD, "issues");
+        final JiraPermissions permissions = new JiraPermissions(client, settings.userName(), settings.defaultRoles(),
+                toRoles(paramMap, PUBLIC_PERMISSIONS), settings.configRoles(), getIntParam(paramMap, MAX_PERMISSIONS, 1000));
         permissions.preflight();
         return permissions;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<String> getConfigRoles(final Map<String, Object> defaultDataMap) {
-        return defaultDataMap.get(ComponentUtil.getFessConfig().getIndexFieldRole()) instanceof final List<?> roles ? (List<String>) roles
-                : List.of();
-    }
-
-    private static List<String> toRoles(final DataStoreParams paramMap, final String name) {
-        final PermissionHelper permissionHelper = ComponentUtil.getPermissionHelper();
-        return Arrays.stream(paramMap.getAsString(name, StringUtil.EMPTY).split(","))
-                .map(String::trim)
-                .filter(StringUtil::isNotBlank)
-                .map(permission -> {
-                    final String role = permissionHelper.encode(permission);
-                    if (StringUtil.isBlank(role)) {
-                        throw new DataStoreException(name + " has an entry which is not a permission: " + permission);
-                    }
-                    return role;
-                })
-                .toList();
-    }
-
-    /** The URL the script gives the document of an issue, which is its view URL unless the script changes it. */
-    private String getDocumentUrl(final Map<String, String> scriptMap, final DataStoreParams paramMap, final String viewUrl) {
-        final String template = scriptMap.get(ComponentUtil.getFessConfig().getIndexFieldUrl());
-        if (template != null) {
-            final Map<String, Object> issueMap = new HashMap<>();
-            issueMap.put(ISSUE_VIEW_URL, viewUrl);
-            final Map<String, Object> resultMap = new LinkedHashMap<>();
-            resultMap.put(ISSUE, issueMap);
-            if (convertValue(getScriptType(paramMap), template, resultMap) instanceof final String url && StringUtil.isNotBlank(url)) {
-                return url;
-            }
-        }
-        return viewUrl;
-    }
-
-    /**
-     * Drops the document this data configuration indexed for an issue which is no longer indexed.
-     *
-     * @param dataConfig the data configuration
-     * @param url the URL of the document
-     */
-    protected void deleteDocument(final DataConfig dataConfig, final String url) {
-        final FessConfig fessConfig = ComponentUtil.getFessConfig();
-        try {
-            deleteDocumentByQuery(QueryBuilders.boolQuery()
-                    .filter(QueryBuilders.termQuery(fessConfig.getIndexFieldConfigId(), dataConfig.getConfigId()))
-                    .filter(QueryBuilders.termQuery(fessConfig.getIndexFieldUrl(), url)));
-        } catch (final Exception e) {
-            logger.warn("Failed to delete the document of {}.", url, e);
-        }
-    }
-
-    /**
-     * Deletes every indexed document matching the query. Separated so that tests can capture it.
-     *
-     * @param queryBuilder the query
-     * @return the number of deleted documents
-     */
-    protected long deleteDocumentByQuery(final QueryBuilder queryBuilder) {
-        return ComponentUtil.getIndexingHelper().deleteDocumentByQuery(ComponentUtil.getSearchEngineClient(), queryBuilder);
     }
 
     /**

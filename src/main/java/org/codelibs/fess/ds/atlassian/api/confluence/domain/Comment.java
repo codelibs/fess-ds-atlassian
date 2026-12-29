@@ -67,7 +67,7 @@ public class Comment {
     @JsonProperty("body")
     public void unpackBody(final Map<String, Object> body) {
         @SuppressWarnings("unchecked")
-        final Map<String, Object> view = (Map<String, Object>) body.get("view");
+        final Map<String, Object> view = (Map<String, Object>) body.getOrDefault("view", body.get("storage"));
         final String value = (String) view.get("value");
         this.body = value;
     }

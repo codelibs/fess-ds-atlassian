@@ -33,6 +33,9 @@ public class GetContentsResponse {
     /** The offset the endpoint actually served, echoed back from the request. */
     protected final Integer start;
 
+    /** Whether the listing cannot be followed to its end from this response. */
+    private boolean cutShort;
+
     /**
      * Constructs a response with the given content list and no continuation cursor.
      *
@@ -90,6 +93,20 @@ public class GetContentsResponse {
      */
     public Integer getStart() {
         return start;
+    }
+
+    /**
+     * Returns whether the listing cannot be followed to its end from this response: it has no list of
+     * results, or names a next page without a cursor.
+     *
+     * @return true when the listing is cut short here
+     */
+    public boolean isCutShort() {
+        return cutShort;
+    }
+
+    void setCutShort(final boolean cutShort) {
+        this.cutShort = cutShort;
     }
 
 }
