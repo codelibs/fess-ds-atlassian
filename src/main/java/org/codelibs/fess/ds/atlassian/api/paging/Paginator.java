@@ -63,6 +63,21 @@ public final class Paginator {
      * @param consumer receives each item
      */
     public static <T> void forEach(final String description, final Function<PageCursor, Page<T>> fetcher, final Consumer<T> consumer) {
+        forEach(description, fetcher, consumer, false);
+    }
+
+    /**
+     * Fetches every page and passes each item to the consumer.
+     *
+     * @param <T> the item type
+     * @param description a short label used in warning messages
+     * @param fetcher fetches one page for the given cursor
+     * @param consumer receives each item
+     * @param complete whether stopping before the end is a failure instead of a warning
+     * @throws ListingCutShortException when {@code complete} is set and the paging cannot go on
+     */
+    public static <T> void forEach(final String description, final Function<PageCursor, Page<T>> fetcher, final Consumer<T> consumer,
+            final boolean complete) {
         PageCursor cursor = PageCursor.first();
         String previousKey = cursor.key();
 
@@ -77,6 +92,10 @@ public final class Paginator {
             }
 
             if (items.isEmpty()) {
+                if (complete) {
+                    throw new ListingCutShortException(
+                            "The listing of " + description + " was cut short: an empty page reported more results.");
+                }
                 logger.warn("Stopped paging {}: the page at cursor {} was empty but the server reported more results. "
                         + "The paging parameter is likely being ignored.", description, cursor.key());
                 return;
@@ -84,6 +103,9 @@ public final class Paginator {
 
             final String nextKey = next.key();
             if (nextKey.equals(previousKey)) {
+                if (complete) {
+                    throw new ListingCutShortException("The listing of " + description + " was cut short: the paging does not advance.");
+                }
                 logger.warn("Stopped paging {}: the cursor did not advance ({}). " + "The server is ignoring the paging parameter.",
                         description, nextKey);
                 return;

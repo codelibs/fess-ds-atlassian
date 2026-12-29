@@ -15,6 +15,9 @@
  */
 package org.codelibs.fess.ds.atlassian.api.jira.domain;
 
+import java.util.List;
+import java.util.Map;
+
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 /**
@@ -25,6 +28,15 @@ public class Comment {
 
     /** The body content of the comment. */
     protected Object body;
+
+    /** The group or role the comment is restricted to. */
+    protected Map<String, Object> visibility;
+
+    /** Whether the comment is visible to the customers of a service project. */
+    protected Boolean jsdPublic;
+
+    /** The entity properties of the comment. */
+    protected List<Map<String, Object>> properties;
 
     /**
      * Default constructor for Comment.
@@ -40,6 +52,33 @@ public class Comment {
      */
     public Object getBody() {
         return body;
+    }
+
+    /**
+     * Gets the visibility restriction.
+     *
+     * @return the visibility restriction, or null
+     */
+    public Map<String, Object> getVisibility() {
+        return visibility;
+    }
+
+    /**
+     * Gets the service project visibility.
+     *
+     * @return the service project visibility, or null
+     */
+    public Boolean getJsdPublic() {
+        return jsdPublic;
+    }
+
+    /**
+     * Gets the entity properties.
+     *
+     * @return the entity properties, or null
+     */
+    public List<Map<String, Object>> getProperties() {
+        return properties;
     }
 
 }
