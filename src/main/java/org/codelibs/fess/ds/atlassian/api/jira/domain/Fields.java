@@ -15,6 +15,8 @@
  */
 package org.codelibs.fess.ds.atlassian.api.jira.domain;
 
+import java.util.Map;
+
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 /**
@@ -36,6 +38,18 @@ public class Fields {
 
     /** The comments associated with the issue. */
     protected Comments comment;
+
+    /** The security level of the issue. */
+    protected Map<String, Object> security;
+
+    /** The project of the issue. */
+    protected Map<String, Object> project;
+
+    /** The user who reported the issue. */
+    protected Map<String, Object> reporter;
+
+    /** The user the issue is assigned to. */
+    protected Map<String, Object> assignee;
 
     /**
      * Default constructor.
@@ -77,6 +91,42 @@ public class Fields {
      */
     public Comments getComment() {
         return comment;
+    }
+
+    /**
+     * Gets the security level of the issue.
+     *
+     * @return the security level, or null
+     */
+    public Map<String, Object> getSecurity() {
+        return security;
+    }
+
+    /**
+     * Gets the project of the issue.
+     *
+     * @return the project, or null
+     */
+    public Map<String, Object> getProject() {
+        return project;
+    }
+
+    /**
+     * Gets the reporter of the issue.
+     *
+     * @return the reporter, or null
+     */
+    public Map<String, Object> getReporter() {
+        return reporter;
+    }
+
+    /**
+     * Gets the assignee of the issue.
+     *
+     * @return the assignee, or null
+     */
+    public Map<String, Object> getAssignee() {
+        return assignee;
     }
 
     @Override

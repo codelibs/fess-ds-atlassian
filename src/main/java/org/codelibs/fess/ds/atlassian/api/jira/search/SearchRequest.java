@@ -16,7 +16,6 @@
 package org.codelibs.fess.ds.atlassian.api.jira.search;
 
 import java.io.IOException;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -134,7 +133,7 @@ public class SearchRequest extends AtlassianRequest {
      */
     public static SearchResponse parseResponse(final String json) {
         if (StringUtil.isBlank(json)) {
-            return SearchResponse.create(Collections.emptyList());
+            return new SearchResponse();
         }
         try {
             return mapper.readValue(json, SearchResponse.class);
