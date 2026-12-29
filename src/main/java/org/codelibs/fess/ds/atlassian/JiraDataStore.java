@@ -45,6 +45,7 @@ import org.codelibs.fess.ds.atlassian.api.TransientAccessException;
 import org.codelibs.fess.ds.atlassian.api.jira.JiraClient;
 import org.codelibs.fess.ds.atlassian.api.jira.domain.Comment;
 import org.codelibs.fess.ds.atlassian.api.jira.domain.Issue;
+import org.codelibs.fess.ds.atlassian.api.paging.ListingCutShortException;
 import org.codelibs.fess.ds.atlassian.permission.UserName;
 import org.codelibs.fess.ds.callback.IndexUpdateCallback;
 import org.codelibs.fess.entity.DataStoreParams;
@@ -100,6 +101,9 @@ public class JiraDataStore extends AtlassianDataStore {
 
     /** Parameter key for the permissions added to the documents which anyone may read. */
     protected static final String PUBLIC_PERMISSIONS = "public_permissions";
+
+    /** Parameter key for the maximum number of users and groups of an issue with a security level. */
+    protected static final String MAX_PERMISSIONS = "max_permissions";
 
     private static final String KEEP_EXPIRES_DOCS = "keep_expires_docs";
 
@@ -300,7 +304,7 @@ public class JiraDataStore extends AtlassianDataStore {
 
             callback.store(localParams, dataMap);
             crawlerStatsHelper.record(statsKey, StatsAction.FINISHED);
-        } catch (final TransientAccessException e) {
+        } catch (final TransientAccessException | ListingCutShortException e) {
             // skipping the issue would let the sweep remove its document
             throw new DataStoreCrawlingException(url, e.getMessage(), e, true);
         } catch (final CrawlingAccessException e) {
@@ -385,7 +389,8 @@ public class JiraDataStore extends AtlassianDataStore {
         }
         // an issue which is not listed is removed by the stale document sweep
         client.requireCompleteListings();
-        final JiraPermissions permissions = new JiraPermissions(client, userName, defaultRoles, publicRoles, configRoles);
+        final JiraPermissions permissions =
+                new JiraPermissions(client, userName, defaultRoles, publicRoles, configRoles, getIntParam(paramMap, MAX_PERMISSIONS, 1000));
         permissions.preflight();
         return permissions;
     }
