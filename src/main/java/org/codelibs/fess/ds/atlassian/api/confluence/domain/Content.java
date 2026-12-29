@@ -124,10 +124,14 @@ public class Content {
      */
     @JsonProperty("body")
     public void unpackBody(final Map<String, Object> body) {
+        if (body == null) {
+            return;
+        }
         @SuppressWarnings("unchecked")
         final Map<String, Object> view = (Map<String, Object>) body.getOrDefault("view", body.get("storage"));
-        final String value = (String) view.get("value");
-        this.body = value;
+        if (view != null) {
+            this.body = (String) view.get("value");
+        }
     }
 
     /**

@@ -241,7 +241,7 @@ public class ConfluenceDataStore extends AtlassianDataStore {
             final Map<String, Object> contentMap = new HashMap<>();
 
             contentMap.put(CONTENT_TITLE, content.getTitle());
-            contentMap.put(CONTENT_BODY, getBodyText(content.getBody(), permissions != null));
+            contentMap.put(CONTENT_BODY, getBodyText(content.getId(), content.getBody(), permissions != null));
             contentMap.put(CONTENT_COMMENTS,
                     permissions == null ? getContentComments(content, client) : getStorageComments(content, client));
             contentMap.put(CONTENT_LAST_MODIFIED, getLastModifiedAsDate(content.getLastModified()));
@@ -331,7 +331,7 @@ public class ConfluenceDataStore extends AtlassianDataStore {
 
         client.getContentComments(id, comment -> {
             sb.append("\n\n");
-            sb.append(getExtractedTextFromHtml(comment.getBody()));
+            sb.append(getBodyText(id, comment.getBody(), false));
         });
 
         return sb.toString();
@@ -341,13 +341,20 @@ public class ConfluenceDataStore extends AtlassianDataStore {
         final StringBuilder sb = new StringBuilder();
         client.getContentComments(content.getId(), "storage", comment -> {
             sb.append("\n\n");
-            sb.append(getBodyText(comment.getBody(), true));
+            sb.append(getBodyText(content.getId(), comment.getBody(), true));
         });
         return sb.toString();
     }
 
-    /** The CDATA sections of the storage format would be dropped as comments by the HTML parser. */
-    private String getBodyText(final String body, final boolean storage) {
+    /**
+     * Returns the text of a page or comment body. One which came without a body has no text.
+     * The CDATA sections of the storage format would be dropped as comments by the HTML parser.
+     */
+    private String getBodyText(final String contentId, final String body, final boolean storage) {
+        if (body == null) {
+            logger.warn("No body was returned for the content {} or one of its comments, so that text is not indexed.", contentId);
+            return StringUtil.EMPTY;
+        }
         return getExtractedTextFromHtml(
                 storage ? CDATA.matcher(body).replaceAll(match -> Matcher.quoteReplacement(LaFunctions.h(match.group(1)))) : body);
     }

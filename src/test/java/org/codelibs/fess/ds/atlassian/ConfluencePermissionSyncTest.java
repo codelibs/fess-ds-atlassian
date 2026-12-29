@@ -542,6 +542,43 @@ public class ConfluencePermissionSyncTest extends UnitDsTestCase {
                         && !r.query().get("expand").contains("content.body.view")));
     }
 
+    /** A page or a comment can come back without its body, for example when it was not expanded. */
+    @Test
+    public void test_a_missing_storage_body_is_indexed_as_empty_text() {
+        page("1", List.of(), "");
+        page("2", List.of(), "");
+        page("3", List.of(), "");
+        page("4", List.of(), "");
+        assertMissingBodiesAreIndexed("storage", () -> crawl("", SCRIPT));
+    }
+
+    @Test
+    public void test_a_missing_view_body_is_indexed_as_empty_text() {
+        assertMissingBodiesAreIndexed("view", () -> crawl("", "url=content.view_url\ncontent=content.body\ncomment=content.comments"));
+    }
+
+    private void assertMissingBodiesAreIndexed(final String representation, final Runnable crawl) {
+        server.on("/wiki/rest/api/search",
+                r -> isCommentSearch(r) ? results(withBody("5", "comment", ",\"body\":{\"_expandable\":{}}"), withBody("6", "comment", ""))
+                        : results(withBody("1", "page", ",\"body\":{\"" + representation + "\":{}}"),
+                                withBody("2", "page", ",\"body\":{\"_expandable\":{}}"), withBody("3", "page", ""),
+                                withBody("4", "page", ",\"body\":null")));
+
+        crawl.run();
+
+        Assertions.assertEquals(4, stored.size());
+        for (final Map<String, Object> data : stored) {
+            Assertions.assertEquals("", data.get("content").toString().trim());
+            Assertions.assertEquals("", data.get("comment").toString().trim());
+        }
+        Assertions.assertTrue(deleted.isEmpty());
+    }
+
+    private static String withBody(final String id, final String type, final String body) {
+        return "{\"content\":{\"id\":\"" + id + "\",\"type\":\"" + type + "\",\"title\":\"T" + id
+                + "\",\"space\":{\"id\":100,\"key\":\"SP\"}" + body + "}}";
+    }
+
     @Test
     public void test_without_roles_nothing_changes() {
         server.on("/wiki/rest/api/search",
