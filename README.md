@@ -54,6 +54,8 @@ oauth2.refresh_token=...
 
 `oauth`, `oauth2`, `basic`, or `pat` parameters are required.
 
+With OAuth 2.0, `ConfluenceDataStore` on Confluence Cloud needs the scope `search:confluence`.
+
 ### Scripts
 
 #### JiraDataStore
@@ -209,7 +211,7 @@ the rendered page, so the text which macros such as *Include Page* and *Excerpt 
 content is not indexed. Comments cannot be restricted on their own, so all of them are included.
 
 The crawl user needs to be able to view the spaces and the content to be indexed. With OAuth 2.0, the
-following scopes are needed in addition to those of the content search: `read:space:confluence`,
+following scopes are needed in addition to `search:confluence`: `read:space:confluence`,
 `read:page:confluence`, `read:content.metadata:confluence`, `read:folder:confluence`,
 `read:whiteboard:confluence`, `read:database:confluence`, `read:confluence-groups` and
 `read:confluence-user`. When the permissions cannot be read, the crawl fails before anything is stored.
